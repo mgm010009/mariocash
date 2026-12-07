@@ -1,5 +1,11 @@
 # MarioCash
 
+## 👉 [ABRIR MARIOCASH](https://mgm010009.github.io/mariocash/)
+
+En el iPhone: toca el enlace de arriba → «Abrir en Safari» → Compartir → «Añadir a pantalla de inicio».
+
+---
+
 PWA de finanzas personales y planificación de lanzamiento. HTML + CSS + JavaScript puro, sin backend ni dependencias. Los datos se guardan en `localStorage` con la clave `finance_dashboard_v1`.
 
 ## Probar en local
