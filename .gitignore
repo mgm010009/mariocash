@@ -1,0 +1,4 @@
+mis-datos-diciembre.json
+*.json.bak
+.claude/
+node_modules/
