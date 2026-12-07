@@ -45,6 +45,8 @@
     trash: svg('<path d="M3 6h18"/><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/>'),
     swap: svg('<path d="m16 3 4 4-4 4"/><path d="M20 7H4"/><path d="m8 21-4-4 4-4"/><path d="M4 17h16"/>'),
     info: svg('<circle cx="12" cy="12" r="9"/><path d="M12 16v-4M12 8h.01"/>'),
+    eye: svg('<path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/>'),
+    eyeOff: svg('<path d="M17.9 17.9A10.4 10.4 0 0 1 12 19c-6.5 0-10-7-10-7a18 18 0 0 1 4.1-4.9M9.9 5.2A9.6 9.6 0 0 1 12 5c6.5 0 10 7 10 7a18 18 0 0 1-2.2 3.2"/><path d="M14.1 14.1a3 3 0 1 1-4.2-4.2"/><path d="m2 2 20 20"/>'),
     zap: svg('<path d="M13 2 3 14h9l-1 8 10-12h-9z"/>')
   };
 
@@ -239,6 +241,7 @@
   const ui = {
     view: 'inicio',
     homeTab: 'pending',
+    hide: (() => { try { return localStorage.getItem(STORAGE_KEY + '_hide') === '1'; } catch (e) { return false; } })(),
     costTab: 'subs',
     toolsTab: 'notes',
     lastTotal: null,
@@ -493,7 +496,7 @@
     const total = liquidity();
     const from = ui.lastTotal;
     ui.lastTotal = total;
-    if (!el || from === null || from === total) return;
+    if (!el || ui.hide || from === null || from === total) return;
     const t0 = performance.now(), dur = 650;
     const step = (t) => {
       const k = Math.min(1, (t - t0) / dur);
@@ -518,11 +521,15 @@
 
     const left = `
       <section class="hero">
-        <div class="hero-label">Dinero actual</div>
-        <button class="hero-amount ${total < 0 ? 'neg' : ''}" data-action="edit-balances" data-count aria-label="Cuadrar saldos">${moneyHTML(total)}</button>
+        <div class="hero-top">
+          <button class="hero-eye" data-action="toggle-hide" aria-label="${ui.hide ? 'Mostrar saldo' : 'Ocultar saldo'}">${ui.hide ? I.eyeOff : I.eye}</button>
+          <div class="hero-label">Dinero actual</div>
+          <span class="hero-date">${fmtDate(todayISO(), false)}</span>
+        </div>
+        <button class="hero-amount ${total < 0 ? 'neg' : ''} ${ui.hide ? 'hidden-amt' : ''}" data-action="edit-balances" ${ui.hide ? '' : 'data-count'} aria-label="Cuadrar saldos">${ui.hide ? '••••<span class="dec"> €</span>' : moneyHTML(total)}</button>
         <div class="acc-pills">
-          <button class="acc-pill" data-action="edit-balances"><span><i></i>Efectivo</span><b>${eur(cash)}</b></button>
-          <button class="acc-pill" data-action="edit-balances"><span><i class="card"></i>Tarjeta</span><b>${eur(card)}</b></button>
+          <button class="acc-pill" data-action="edit-balances"><span><i></i>Efectivo</span><b>${ui.hide ? '•••' : eur(cash)}</b></button>
+          <button class="acc-pill" data-action="edit-balances"><span><i class="card"></i>Tarjeta</span><b>${ui.hide ? '•••' : eur(card)}</b></button>
         </div>
         ${state.transactions.length ? sparkline() : '<div class="hero-pad"></div>'}
       </section>
@@ -535,9 +542,9 @@
       </div>
 
       <div class="tiles">
-        <button class="tile" data-action="home-tab" data-v="pending"><small>Con lo seguro</small><b>${eurShort(total + pendingSum)}</b><span class="pos">+${eurShort(pendingSum)}</span></button>
-        <button class="tile" data-action="home-tab" data-v="doubt"><small>Con lo dudoso</small><b>${eurShort(total + pendingSum + doubtSum)}</b><span class="warn">+${eurShort(doubtSum)}</span></button>
-        <button class="tile" data-nav="costes"><small>Tras el ${nc.date ? fmtDate(nc.date, false) : 'día 20'}</small><b class="${amtClass(free)}">${eurShort(free)}</b><span>−${eurShort(nc.total)} cuotas</span></button>
+        <button class="tile" data-action="home-tab" data-v="pending"><small><i></i>Con lo seguro</small><b>${eurShort(total + pendingSum)}</b><span class="pos">+${eurShort(pendingSum)}</span></button>
+        <button class="tile" data-action="home-tab" data-v="doubt"><small><i class="warn"></i>Con lo dudoso</small><b>${eurShort(total + pendingSum + doubtSum)}</b><span class="warn">+${eurShort(doubtSum)}</span></button>
+        <button class="tile" data-nav="costes"><small><i class="lav"></i>Tras el ${nc.date ? fmtDate(nc.date, false) : 'día 20'}</small><b class="${amtClass(free)}">${eurShort(free)}</b><span>−${eurShort(nc.total)} cuotas</span></button>
       </div>`;
 
     let list = '';
@@ -1126,6 +1133,11 @@
         break;
       case 'add': addMoneySheet(el.dataset.kind); break;
       case 'home-tab': ui.homeTab = el.dataset.v; render(); break;
+      case 'toggle-hide':
+        ui.hide = !ui.hide;
+        try { localStorage.setItem(STORAGE_KEY + '_hide', ui.hide ? '1' : '0'); } catch (err) { /* noop */ }
+        render();
+        break;
       case 'cost-tab': ui.costTab = el.dataset.v; render(); break;
       case 'tools-tab': ui.toolsTab = el.dataset.v; render(); break;
       case 'edit-balances': balancesSheet(); break;
@@ -1458,7 +1470,19 @@
     });
   }
 
+  /** En algunos iPhone, con la app instalada, el margen de la barra de estado llega a 0:
+   *  se mide y, si hace falta, se aplica uno seguro para que la cabecera no quede debajo de la hora. */
+  function fixSafeArea() {
+    const probe = document.createElement('div');
+    probe.style.cssText = 'position:fixed;top:0;left:0;height:env(safe-area-inset-top,0px);width:1px;visibility:hidden;pointer-events:none';
+    document.body.appendChild(probe);
+    const h = probe.getBoundingClientRect().height;
+    probe.remove();
+    if (isStandalone() && isIOS() && h < 20) document.documentElement.style.setProperty('--sat', '50px');
+  }
+
   function init() {
+    fixSafeArea();
     const id = location.hash.slice(1);
     if (VIEWS.some((v) => v.id === id)) ui.view = id;
     // compatibilidad con los enlaces de la versión anterior
