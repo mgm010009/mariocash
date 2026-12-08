@@ -595,3 +595,5 @@ button.tile:hover { background: var(--surf-hover); border-color: var(--edge-stro
 .tile span.pos { color: var(--green); }
 .tile span.warn { color: var(--amber); }
 .hero-amount.hidden-amt { font-size: 40px; padding: 6px 0; }
+.note-chip.warn-chip { background: var(--amber-bg); color: var(--amber); border: 1px solid rgba(255,200,87,.25); }
+.empty b { display: block; }
