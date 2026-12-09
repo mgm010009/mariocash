@@ -9,7 +9,7 @@
   const ACCOUNTS = { cash: 'Efectivo', card: 'Tarjeta' };
   const TAGS = { personal: 'Personal', project: 'Proyecto' };
   const MONTHS = ['ene', 'feb', 'mar', 'abr', 'may', 'jun', 'jul', 'ago', 'sep', 'oct', 'nov', 'dic'];
-  const APP_VERSION = '11 · 9 dic 2026';
+  const APP_VERSION = '12 · 9 dic 2026';
   const CUTOFF_DAY = 20; // las cuotas se cobran los días 20: son los cortes naturales
 
   /* ---------------- Iconos ---------------- */
@@ -279,7 +279,7 @@
     planTab: 'goals',
     tweaks: new Set(),   // cambios de prueba en Metas (no tocan los datos)
     lastTotal: null,
-    calc: { from: todayISO(), to: state.settings.nextCutoffDate, billingDay: 20, exclude: true, splitTotal: '', splitPeople: 2, price: 4.99, users: 50, commission: 15 }
+    calc: { splitTotal: '', splitPeople: 2, price: 4.99, users: 50, commission: 15 }
   };
   let deferredInstallPrompt = null;
 
@@ -1093,28 +1093,13 @@
           <span class="muted" style="font-size:12px;white-space:nowrap">${fmtStamp(n.updatedAt)}</span>
         </li>`).join('') || '<li class="empty">Sin notas todavía.</li>'}</ul>
         <button class="add-row" data-action="edit-note">${I.plus}Nueva nota</button></div>`;
-    } else if (t === 'time') {
-      const c = ui.calc;
-      body = `<div class="box">
-        <div class="form-row">
-          <label class="field"><span>Desde</span><input class="input" type="date" data-calc="from" value="${esc(c.from)}"></label>
-          <label class="field"><span>Hasta</span><input class="input" type="date" data-calc="to" value="${esc(c.to)}"></label>
-        </div>
-        <div class="pills" style="margin-top:10px">${quickCutoffs().map((q) => `<button class="pill ${c.to === q.iso ? 'on' : ''}" data-action="calc-to" data-v="${q.iso}">${q.label}</button>`).join('')}</div>
-      </div>
-      <div id="calc-time" style="margin-top:12px">${calcTimeResults()}</div>
-      <div class="box">
-        <div class="inline-opt" style="padding-top:0"><span>Día de cobro de cuotas</span>
-          <span class="stepper" style="padding:3px"><button class="icon-btn sm" data-action="calc-step" data-k="billingDay" data-d="-1" aria-label="Menos">${I.minus}</button><span class="val" style="min-width:36px">${c.billingDay}</span><button class="icon-btn sm" data-action="calc-step" data-k="billingDay" data-d="1" aria-label="Más">${I.plus}</button></span></div>
-        <div class="inline-opt"><span>No contar lo que cae el día final</span>${switchEl('data-calc="exclude"', c.exclude, 'lav')}</div>
-      </div>`;
     } else {
       const c = ui.calc;
       body = `<div class="box">
         <h3>${I.users}Dividir una cuenta</h3>
         <div class="form-row">
           <label class="field"><span>Total (€)</span><input class="input num" type="text" inputmode="decimal" placeholder="0,00" data-calc="splitTotal" value="${esc(toInputNum(c.splitTotal))}"></label>
-          <div class="field"><span>Personas</span><div class="stepper"><button class="icon-btn sm" data-action="calc-step" data-k="splitPeople" data-d="-1" aria-label="Menos">${I.minus}</button><span class="val">${c.splitPeople}</span><button class="icon-btn sm" data-action="calc-step" data-k="splitPeople" data-d="1" aria-label="Más">${I.plus}</button></div></div>
+          <div class="field"><span>Personas</span><div class="stepper"><button class="icon-btn sm" data-action="calc-step" data-d="-1" aria-label="Menos">${I.minus}</button><span class="val">${c.splitPeople}</span><button class="icon-btn sm" data-action="calc-step" data-d="1" aria-label="Más">${I.plus}</button></div></div>
         </div>
         <div id="calc-split" style="margin-top:10px">${calcSplitResults()}</div>
       </div>
@@ -1131,7 +1116,6 @@
     return `<div class="narrow">
       <div class="seg" style="margin-top:6px">
         <button class="${t === 'notes' ? 'on' : ''}" data-action="tools-tab" data-v="notes">Notas</button>
-        <button class="${t === 'time' ? 'on' : ''}" data-action="tools-tab" data-v="time">Tiempo y pagas</button>
         <button class="${t === 'split' ? 'on' : ''}" data-action="tools-tab" data-v="split">Repartos</button>
       </div>
       ${body}
@@ -1140,21 +1124,6 @@
 
   function fmtStamp(iso) { const d = new Date(iso); return isNaN(d) ? '' : `${d.getDate()} ${MONTHS[d.getMonth()]}`; }
 
-  function calcTimeResults() {
-    const c = ui.calc;
-    if (!isValidISO(c.from) || !isValidISO(c.to)) return '<div class="note-chip neg">Introduce dos fechas válidas</div>';
-    if (dayNum(c.to) < dayNum(c.from)) return '<div class="note-chip neg">«Hasta» debe ser posterior a «Desde»</div>';
-    const w = weeksInfo(c.from, c.to), dates = billingDates(c.from, c.to, c.billingDay, c.exclude);
-    const got = activeIncome().flatMap((x) => incomeEvents(x, c.from, c.to, c.exclude));
-    const costs = sumEvents([...activeSubs(), ...probableSubs().filter((s) => s.active)], (s) => costEvents(s, c.from, c.to, c.exclude));
-    return `<div class="grid2">
-      <div class="stat"><small>Días</small><b>${w.days}</b><span>${fmtDate(c.from, false)} → ${fmtDate(c.to, false)}</span></div>
-      <div class="stat"><small>Semanas</small><b>${w.full}</b><span>${num(w.exact, 2)} exactas · +${w.rest} d</span></div>
-      <div class="stat"><small>Ingresos fijos</small><b class="pos">+${eur(sumBy(got))}</b><span>${times(got.length)}</span></div>
-      <div class="stat"><small>Costes</small><b class="neg">−${eur(costs)}</b><span>fijos y probables</span></div>
-      <div class="stat wide"><small>Días ${c.billingDay} en el rango</small><b>${dates.length}</b><span>${dates.length ? dates.map((d) => fmtDate(d, false)).join(', ') : 'ninguno'}</span></div>
-    </div>`;
-  }
   function calcSplitResults() {
     const c = ui.calc;
     const t = parseAmount(c.splitTotal), p = parseInt(c.splitPeople, 10);
@@ -1175,7 +1144,7 @@
     return `<div class="grid2">
       <div class="stat"><small>Ingreso neto/mes</small><b class="pos">${eur(net)}</b><span>${eur(perUser)} por usuario</span></div>
       <div class="stat"><small>Usuarios para cubrir</small><b class="lav">${need}</b><span>tus ${eur(monthly)}/mes</span></div>
-      <div class="stat wide"><small>Resultado mensual</small><b class="${amtClass(diff)}">${eurSigned(diff)}</b><span>${diff >= 0 ? 'Cubres tus costes fijos' : 'Aún no cubres tus costes fijos'}</span></div>
+      <div class="stat wide"><small>Resultado mensual</small><b class="${amtClass(diff)}">${eurSigned(diff)}</b><span>${diff >= 0 ? 'Cubres tus costes' : 'Aún no cubres tus costes'}</span></div>
     </div>`;
   }
 
@@ -1883,11 +1852,8 @@
         takeFrom('notes', id); save(); render();
         break;
       }
-      case 'calc-to': ui.calc.to = el.dataset.v; render(); break;
       case 'calc-step': {
-        const k = el.dataset.k, d = parseInt(el.dataset.d, 10);
-        if (k === 'billingDay') { let v = ui.calc.billingDay + d; ui.calc.billingDay = v < 1 ? 31 : v > 31 ? 1 : v; }
-        else ui.calc.splitPeople = clamp((parseInt(ui.calc.splitPeople, 10) || 1) + d, 1, 99);
+        ui.calc.splitPeople = clamp((parseInt(ui.calc.splitPeople, 10) || 1) + parseInt(el.dataset.d, 10), 1, 99);
         render();
         break;
       }
@@ -2123,12 +2089,9 @@
     }
     if (t.dataset.calc) {
       const k = t.dataset.calc;
-      ui.calc[k] = t.type === 'checkbox' ? t.checked : t.value;
-      const target = { from: 'calc-time', to: 'calc-time', exclude: 'calc-time', splitTotal: 'calc-split', price: 'calc-subs', users: 'calc-subs', commission: 'calc-subs' }[k];
-      const fn = { 'calc-time': calcTimeResults, 'calc-split': calcSplitResults, 'calc-subs': calcSubsResults }[target];
-      const el = target && document.getElementById(target);
-      if (el && fn) el.innerHTML = fn();
-      if (k === 'to' || k === 'from') document.querySelectorAll('[data-action="calc-to"]').forEach((b) => b.classList.toggle('on', b.dataset.v === ui.calc.to));
+      ui.calc[k] = t.value;
+      if (k === 'splitTotal') document.getElementById('calc-split').innerHTML = calcSplitResults();
+      else document.getElementById('calc-subs').innerHTML = calcSubsResults();
     }
   }
   function handleChange(e) {
@@ -2140,8 +2103,7 @@
       else if (k === 'startDate') sim.startDate = isValidISO(t.value) && t.value !== todayISO() ? t.value : '';
       save(); render(); return;
     }
-    if (t.hasAttribute('data-cutoff') && isValidISO(t.value)) { state.settings.nextCutoffDate = sim.cutoffDate = ui.calc.to = t.value; save(); render(); return; }
-    if (t.dataset.calc && t.type === 'checkbox') handleInput(e);
+    if (t.hasAttribute('data-cutoff') && isValidISO(t.value)) { state.settings.nextCutoffDate = sim.cutoffDate = t.value; save(); render(); return; }
     if (t.id === 'import-file') { importJSON(t.files && t.files[0]); t.value = ''; }
   }
 

@@ -57,7 +57,7 @@ button, input, select, textarea { font: inherit; color: inherit; }
 button { cursor: pointer; -webkit-user-select: none; user-select: none; }
 a { color: var(--blue); text-decoration: none; }
 :focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; }
-.num, .item-amt, .hero-amount, .hero-sub b, .tile b, .tile span, .stat b, .acc-pill b, .pace b, .scen b, .tchip b, .stepper .val, .goal-price, .goal-foot b, .legend b, .gd-head b, .pv-head, .what-if b, .adj-head b, .pill, .hg-text small, .lines li span:last-child { font-variant-numeric: tabular-nums; }
+.num, .item-amt, .hero-amount, .hero-sub b, .tile b, .tile span, .stat b, .acc-pill b, .pace b, .scen b, .tchip b, .stepper .val, .goal-price, .goal-foot b, .legend b, .gd-head b, .pv-head, .what-if b, .adj-head b, .hg-text small, .lines li span:last-child { font-variant-numeric: tabular-nums; }
 .hero-amount, .item-amt, .tile b, .stat b, .acc-pill b, .pace b { word-spacing: .08em; }
 .pos { color: var(--green); } .neg { color: var(--red); } .warn { color: var(--amber); } .lav { color: var(--blue); } .muted { color: var(--muted); }
 
@@ -255,10 +255,6 @@ button.tile:hover { background: #F5F9FF; }
 .label-row h4 { margin: 0; font-size: 14px; font-weight: 800; letter-spacing: -0.01em; color: var(--ink); }
 .label-row .link { margin: -8px 0; }
 .label-val { font-size: 13px; font-weight: 700; color: var(--green); }
-.pills { display: flex; gap: 8px; flex-wrap: wrap; }
-.pill { display: inline-flex; align-items: center; gap: 6px; height: 40px; padding: 0 15px; border-radius: 13px; border: 1px solid var(--edge); background: var(--card); color: var(--ink-2); font-size: 13.5px; font-weight: 700; white-space: nowrap; }
-.pill:hover { border-color: #A9C4EC; }
-.pill.on { background: var(--sel); color: #fff; border-color: transparent; }
 .tgrid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
 .tgrid > .muted { grid-column: 1 / -1; padding-left: 4px; }
 .tchip { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 56px; padding: 8px 12px; min-width: 0; border-radius: 16px; border: 1px solid transparent; background: #DFE9F8; color: var(--muted); text-align: left; transition: background .18s, border-color .18s; }
@@ -342,7 +338,6 @@ button.tile:hover { background: #F5F9FF; }
 .box .stat { background: var(--sunk); border-color: transparent; box-shadow: none; }
 .box h3 { margin: 0 0 12px; font-size: 14.5px; font-weight: 800; display: flex; align-items: center; gap: 8px; }
 .box h3 svg { color: var(--blue); }
-.inline-opt { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 10px 2px 2px; font-size: 14px; font-weight: 600; color: var(--ink-2); }
 
 /* ---------- Formularios ---------- */
 .form { display: flex; flex-direction: column; gap: 14px; }
