@@ -1,5 +1,5 @@
 /* MarioCash — Service Worker (offline app shell) */
-const CACHE = 'mariocash-shell-v8';
+const CACHE = 'mariocash-shell-v9';
 const SHELL = [
   './',
   './index.html',
