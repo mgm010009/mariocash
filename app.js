@@ -9,7 +9,7 @@
   const ACCOUNTS = { cash: 'Efectivo', card: 'Tarjeta' };
   const TAGS = { personal: 'Personal', project: 'Proyecto' };
   const MONTHS = ['ene', 'feb', 'mar', 'abr', 'may', 'jun', 'jul', 'ago', 'sep', 'oct', 'nov', 'dic'];
-  const APP_VERSION = '9 · 9 dic 2026';
+  const APP_VERSION = '10 · 9 dic 2026';
   const CUTOFF_DAY = 20; // las cuotas se cobran los días 20: son los cortes naturales
 
   /* ---------------- Iconos ---------------- */
@@ -498,7 +498,7 @@
       const finish = (v) => { if (!done) { done = true; resolve(v); } };
       openSheet({
         title,
-        body: `<p>${message}</p><div class="row-btns"><button class="btn btn-ghost" data-c="no">Cancelar</button><button class="btn ${danger ? 'btn-danger' : 'btn-white'}" data-c="yes">${esc(okLabel)}</button></div>`,
+        body: `<p>${message}</p><div class="row-btns"><button class="btn btn-ghost" data-c="no">Cancelar</button><button class="btn ${danger ? 'btn-danger' : 'btn-primary'}" data-c="yes">${esc(okLabel)}</button></div>`,
         onClose: () => finish(false),
         onMount: (s) => {
           s.querySelector('[data-c="no"]').addEventListener('click', () => closeSheet());
@@ -765,7 +765,9 @@
     const oneOffTotal = sumBy(state.oneOffPlannedExpenses);
     const plannedTotal = sumBy(plannedSubs());
     const t = ui.costTab;
-    const shades = ['#BFE6FF', '#6BBEFF', '#93D4FF', '#4A9BFF', '#D9F0FF', '#7FC8FF', '#5FB0FF'];
+    // cada suscripción activa tiene su color, el mismo en la barra y en la lista
+    const shades = ['#1F66F0', '#0A7D6F', '#7A55E8', '#A85E00', '#CB2C63', '#0A74A8', '#5A6B85'];
+    const shadeOf = (s) => { const i = activeSubs().indexOf(s); return i < 0 ? '#7A8BA8' : shades[i % shades.length]; };
 
     const left = `
       <section class="hero plain" style="padding-bottom:20px">
@@ -773,7 +775,7 @@
         <div class="hero-amount">${moneyHTML(monthly)}</div>
         <div class="hero-sub">${nc.date ? `Próximo cobro <b>${fmtDate(nc.date)}</b>` : 'Sin cobros activos'}</div>
         ${plannedTotal > 0 ? `<div class="note-chip warn-chip">+${eur(plannedTotal)}/mes en suscripciones planeadas</div>` : ''}
-        <div class="stack-bar" aria-hidden="true">${activeSubs().map((s, i) => `<span style="flex:${s.amount};background:${shades[i % shades.length]}"></span>`).join('')}</div>
+        <div class="stack-bar" aria-hidden="true">${activeSubs().map((s) => `<span style="flex:${s.amount};background:${shadeOf(s)}"></span>`).join('')}</div>
       </section>
       <div class="tiles">
         <div class="tile"><small>Cobertura</small><b class="${coverage >= 1 ? 'pos' : 'neg'}">${coverage === Infinity ? '∞' : Math.max(0, coverage).toLocaleString('es-ES', { minimumFractionDigits: 1, maximumFractionDigits: 1 })} m</b><span>con tu dinero</span></div>
@@ -797,7 +799,7 @@
 
     const subsList = `<div class="panel"><ul class="list">${state.subscriptions.filter((s) => !s.planned).map((s) => `
         <li class="item ${s.active ? '' : 'off'}">
-          <span class="item-ico lav">${initial(s.title)}</span>
+          <span class="item-ico tint" style="--c:${shadeOf(s)}">${initial(s.title)}</span>
           <div class="item-main tap" data-action="edit-cost" data-kind="sub" data-id="${esc(s.id)}"><b>${esc(s.title)}</b><small>Cada día ${s.billingDay}${s.startDate ? ' · desde ' + fmtDate(s.startDate, false) : ''}${s.active ? '' : ' · pausada'}</small></div>
           <span class="item-amt">${s.isApprox ? '~' : ''}${eur(s.amount)}</span>
           ${switchEl(`data-action="toggle-sub" data-id="${esc(s.id)}" aria-label="Activar ${esc(s.title)}"`, s.active)}
@@ -1121,7 +1123,7 @@
         <div class="field"><span id="m-acc">Cuenta</span>${segRadio('account', [['cash', 'Efectivo'], ['card', 'Tarjeta']], 'cash')}</div>
         <div class="field" id="m-tag"><span>Etiqueta</span>${segRadio('tag', [['personal', 'Personal'], ['project', 'Proyecto']], 'personal', 'sm')}</div>
         ${openGoals().length ? `<div class="field" id="m-goal"><span>Apartar para una meta</span><div class="choices"><label><input type="radio" name="goal" value="" checked><span>Ninguna</span></label>${openGoals().map((g) => `<label><input type="radio" name="goal" value="${esc(g.id)}"><span>${esc(g.title)}</span></label>`).join('')}</div></div>` : ''}
-        <button class="btn btn-white btn-block" type="submit" id="m-submit">Añadir</button>
+        <button class="btn btn-primary btn-block" type="submit" id="m-submit">Añadir</button>
       </form>`,
       onMount: (s) => {
         const f = s.querySelector('form');
@@ -1160,7 +1162,7 @@
         <div class="field"><span>Llegará a</span>${segRadio('account', [['cash', 'Efectivo'], ['card', 'Tarjeta']], it.targetAccount)}</div>
         ${isPending ? `<div class="field"><span>Etiqueta</span>${segRadio('tag', [['personal', 'Personal'], ['project', 'Proyecto']], it.category, 'sm')}</div>`
           : `<label class="field"><span>Nota (opcional)</span><input class="input" name="note" maxlength="60" value="${esc(it.probabilityNote)}" placeholder="Ej. 50 % seguro"></label>`}
-        <button class="btn btn-white btn-block" type="submit">Guardar</button>
+        <button class="btn btn-primary btn-block" type="submit">Guardar</button>
         <div class="row-btns" style="margin-top:0">
           <button type="button" class="btn btn-ghost btn-sm" data-action="move-item" data-coll="${coll}" data-id="${esc(id)}">${I.swap}${isPending ? 'Pasar a en duda' : 'Pasar a pendiente'}</button>
           <button type="button" class="btn btn-danger btn-sm" data-action="drop" data-coll="${coll}" data-id="${esc(id)}">${I.trash}Quitar</button>
@@ -1195,7 +1197,7 @@
           <div class="opt-row"><span>Importe aproximado</span>${switchEl('name="isApprox"', it ? it.isApprox : true, 'lav')}</div>
           <div class="opt-row"><span>Contar en el simulador</span>${switchEl('name="activeInSim"', it ? it.activeInSim : true)}</div>`}
         ${isPlanned ? `<div class="opt-row"><span>Contar en el simulador</span>${switchEl('name="activeInSim"', it ? it.active : true)}</div>` : ''}
-        <button class="btn btn-white btn-block" type="submit">${it ? 'Guardar' : 'Añadir'}</button>
+        <button class="btn btn-primary btn-block" type="submit">${it ? 'Guardar' : 'Añadir'}</button>
         ${it ? `<div class="row-btns" style="margin-top:0${kind === 'sub' ? ';grid-template-columns:1fr' : ''}">
           ${isPlanned ? `<button type="button" class="btn btn-green btn-sm" data-action="confirm-sub" data-id="${esc(id)}">${I.check}Ya la tengo</button>` : ''}
           ${isSub ? '' : `<button type="button" class="btn btn-ghost btn-sm" data-action="pay-oneoff" data-id="${esc(id)}">Pagar ahora</button>`}
@@ -1317,7 +1319,7 @@
       body: `<form class="form" data-form="withdraw" data-id="${esc(id)}" autocomplete="off">
         <p class="hint">Tienes ${eur(goalSaved(g))} apartados. Lo que saques vuelve a estar disponible; tu saldo no cambia.</p>
         <div class="big-amount"><input name="amount" type="text" inputmode="decimal" value="${esc(toInputNum(goalSaved(g)))}" aria-label="Importe" data-autofocus></div>
-        <button class="btn btn-white btn-block" type="submit">Sacar</button>
+        <button class="btn btn-primary btn-block" type="submit">Sacar</button>
       </form>`
     });
   }
@@ -1337,7 +1339,7 @@
           <label class="field"><span>Concepto</span><input class="input" name="title" maxlength="80" required value="${esc(t.title)}"></label>
           <div class="field"><span>Cuenta</span>${segRadio('account', [['cash', 'Efectivo'], ['card', 'Tarjeta']], t.account)}</div>
           <div class="field"><span>Etiqueta</span>${segRadio('tag', [['personal', 'Personal'], ['project', 'Proyecto']], t.tag, 'sm')}</div>
-          <button class="btn btn-white btn-block" type="submit">Guardar</button>${del}</form>`
+          <button class="btn btn-primary btn-block" type="submit">Guardar</button>${del}</form>`
     });
   }
 
@@ -1366,7 +1368,7 @@
         </div>
         <div class="preview" id="g-preview" aria-live="polite"></div>
         ${g ? `<div class="opt-row"><span>Contar en el plan</span>${switchEl('name="active"', g.active)}</div>` : ''}
-        <button class="btn btn-white btn-block" type="submit">${g ? 'Guardar' : 'Añadir meta'}</button>
+        <button class="btn btn-primary btn-block" type="submit">${g ? 'Guardar' : 'Añadir meta'}</button>
         ${g ? `<button type="button" class="btn btn-danger btn-sm" data-action="delete-goal" data-id="${esc(id)}">${I.trash}Eliminar meta</button>` : ''}
       </form>`,
       onMount: (s) => {
@@ -1396,7 +1398,7 @@
       body: `<div class="preview" id="tw-result">${tweaksResult()}</div>
         <p class="hint" style="margin:12px 0 4px">Es una prueba: no cambia tus costes ni tu dinero.</p>
         <ul class="list flat">${opts.map((o) => `<li class="item"><div class="item-main"><b>${esc(o.label)}</b><small>${esc(o.sub)}</small></div><span class="item-amt pos">+${eur(o.gain)}</span>${switchEl(`data-action="tweak" data-key="${esc(o.key)}" aria-label="${esc(o.label)}"`, ui.tweaks.has(o.key), 'lav')}</li>`).join('') || '<li class="empty">No hay nada que cambiar en este plazo.</li>'}</ul>
-        <button class="btn btn-white btn-block" data-sheet-close style="margin-top:12px">Listo</button>`
+        <button class="btn btn-primary btn-block" data-sheet-close style="margin-top:12px">Listo</button>`
     });
   }
 
@@ -1421,7 +1423,7 @@
         ${row('Pagas', `${weeks} semanas · ${eurShort(weeks * state.settings.weeklyAllowance)}`, 'data-action="sim-toggle" data-k="includeAllowance"', sim.includeAllowance)}
         ${state.uncertainIncome.map((u) => { const c = uncertainSim(u); return row(esc(u.title), `${eurShort(c.amount)} en duda`, `data-action="sim-unc" data-id="${esc(u.id)}"`, c.on); }).join('')}
         <p class="sheet-foot">Es lo mismo que «Tu plan» en el Simulador, sin los ingresos extra de la app.</p>
-        <button class="btn btn-white btn-block" data-sheet-close style="margin-top:12px">Listo</button>`
+        <button class="btn btn-primary btn-block" data-sheet-close style="margin-top:12px">Listo</button>`
     });
   }
 
@@ -1434,7 +1436,7 @@
         <div class="big-amount neg"><input name="amount" type="text" inputmode="decimal" value="${esc(toInputNum(o.amount))}" aria-label="Importe pagado" data-autofocus></div>
         <p class="hint">Se descuenta ahora y sale de ${coll === 'goals' ? 'tus metas' : 'tus gastos planificados'}.</p>
         <div class="field"><span>Pagado con</span>${segRadio('account', [['cash', 'Efectivo'], ['card', 'Tarjeta']], 'card')}</div>
-        <button class="btn btn-white btn-block" type="submit">Registrar pago</button>
+        <button class="btn btn-primary btn-block" type="submit">Registrar pago</button>
       </form>`
     });
   }
@@ -1448,7 +1450,7 @@
           <label class="field"><span>Efectivo (€)</span><input class="input num" name="cash" type="text" inputmode="decimal" value="${esc(toInputNum(state.balances.cash))}" data-autofocus></label>
           <label class="field"><span>Tarjeta (€)</span><input class="input num" name="card" type="text" inputmode="decimal" value="${esc(toInputNum(state.balances.card))}"></label>
         </div>
-        <button class="btn btn-white btn-block" type="submit">Guardar saldos</button>
+        <button class="btn btn-primary btn-block" type="submit">Guardar saldos</button>
       </form>`
     });
   }
@@ -1468,7 +1470,7 @@
       body: `<form class="form" data-form="note" data-id="${esc(id || '')}" autocomplete="off">
         <input class="input" name="title" maxlength="100" required placeholder="Título" value="${esc(n?.title || '')}" data-autofocus>
         <textarea class="textarea" name="content" maxlength="5000" placeholder="Acuerdos, fechas, condiciones, hitos…">${esc(n?.content || '')}</textarea>
-        <button class="btn btn-white btn-block" type="submit">${n ? 'Guardar' : 'Crear nota'}</button>
+        <button class="btn btn-primary btn-block" type="submit">${n ? 'Guardar' : 'Crear nota'}</button>
         ${n ? `<button type="button" class="btn btn-danger btn-sm" data-action="delete-note" data-id="${esc(id)}">${I.trash}Eliminar nota</button>` : ''}
       </form>`
     });
@@ -1504,7 +1506,7 @@
             <input class="input num" type="text" inputmode="decimal" value="${esc(toInputNum(uncertainSim(u).amount))}" data-sim-unc-amt="${esc(u.id)}" aria-label="Importe ${esc(u.title)}"></div></div>`).join('')}
         <div class="adj"><div class="adj-head"><span>Ingresos extra de la app</span><b class="pos" data-adj-label="extra">${eur(sim.extraIncome)}</b></div>
           <input type="range" class="range" min="0" max="500" step="5" value="${clamp(sim.extraIncome, 0, 500)}" data-sim-extra aria-label="Ingresos extra"></div>
-        <button class="btn btn-white btn-block" data-sheet-close style="margin-top:10px">Listo</button>`
+        <button class="btn btn-primary btn-block" data-sheet-close style="margin-top:10px">Listo</button>`
     });
   }
 
@@ -1531,7 +1533,7 @@
           <label class="field"><span>Paga semanal (€)</span><input class="input num" name="weeklyAllowance" type="text" inputmode="decimal" value="${esc(toInputNum(s.weeklyAllowance))}"></label>
           <label class="field"><span>Fecha de corte</span><input class="input" type="date" name="nextCutoffDate" value="${esc(s.nextCutoffDate)}"></label>
         </div>
-        <button class="btn btn-white btn-block" type="submit">Guardar</button>
+        <button class="btn btn-primary btn-block" type="submit">Guardar</button>
       </form>
       <div class="menu-list" style="margin-top:14px">
         <button class="btn btn-ghost" data-action="export">${I.download}Exportar copia (JSON)</button>
@@ -1556,7 +1558,7 @@
       title: 'Instalar en el móvil',
       body: `<div class="seg sm" style="margin-bottom:12px"><button type="button" class="${ios ? 'on' : ''}" data-guide="ios">iPhone</button><button type="button" class="${ios ? '' : 'on'}" data-guide="and">Android / PC</button></div>
         <div data-guide-body>${ios ? iosSteps : andSteps}</div>
-        ${deferredInstallPrompt ? `<button class="btn btn-white btn-block" data-action="native-install">${I.download}Instalar ahora</button>` : ''}
+        ${deferredInstallPrompt ? `<button class="btn btn-primary btn-block" data-action="native-install">${I.download}Instalar ahora</button>` : ''}
         <p class="muted" style="font-size:12px;margin:10px 0 0">Para instalarla debe estar publicada en HTTPS (GitHub Pages, Netlify, Vercel…).</p>`,
       onMount: (s) => s.querySelectorAll('[data-guide]').forEach((b) => b.addEventListener('click', () => {
         s.querySelectorAll('[data-guide]').forEach((x) => x.classList.toggle('on', x === b));
