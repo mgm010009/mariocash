@@ -1,5 +1,5 @@
 /* =========================================================
-   MarioCash — app.js (v3)
+   MarioCash — app.js
    Vanilla JS · Sin backend · Persistencia en localStorage
    ========================================================= */
 (() => {
@@ -9,11 +9,8 @@
   const ACCOUNTS = { cash: 'Efectivo', card: 'Tarjeta' };
   const TAGS = { personal: 'Personal', project: 'Proyecto' };
   const MONTHS = ['ene', 'feb', 'mar', 'abr', 'may', 'jun', 'jul', 'ago', 'sep', 'oct', 'nov', 'dic'];
-  const QUICK_CUTOFFS = [
-    { iso: '2027-01-20', label: '20 ene' },
-    { iso: '2027-02-20', label: '20 feb' },
-    { iso: '2027-03-30', label: '30 mar' }
-  ];
+  const APP_VERSION = '8 · 9 dic 2026';
+  const CUTOFF_DAY = 20; // las cuotas se cobran los días 20: son los cortes naturales
 
   /* ---------------- Iconos ---------------- */
   const svg = (p, extra = '') => `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" ${extra}>${p}</svg>`;
@@ -47,6 +44,9 @@
     info: svg('<circle cx="12" cy="12" r="9"/><path d="M12 16v-4M12 8h.01"/>'),
     eye: svg('<path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/>'),
     eyeOff: svg('<path d="M17.9 17.9A10.4 10.4 0 0 1 12 19c-6.5 0-10-7-10-7a18 18 0 0 1 4.1-4.9M9.9 5.2A9.6 9.6 0 0 1 12 5c6.5 0 10 7 10 7a18 18 0 0 1-2.2 3.2"/><path d="M14.1 14.1a3 3 0 1 1-4.2-4.2"/><path d="m2 2 20 20"/>'),
+    target: svg('<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5"/><circle cx="12" cy="12" r="1"/>'),
+    bag: svg('<path d="M6 8h12l1.2 12.2a.8.8 0 0 1-.8.8H5.6a.8.8 0 0 1-.8-.8z"/><path d="M9 10V7a3 3 0 0 1 6 0v3"/>'),
+    piggy: svg('<path d="M12 3v18"/><path d="M17 6.500H9.500a3 3 0 0 0 0 6h5a3 3 0 0 1 0 6H6.500"/>'),
     zap: svg('<path d="M13 2 3 14h9l-1 8 10-12h-9z"/>')
   };
 
@@ -151,6 +151,7 @@
       uncertainIncome: [],
       subscriptions: [],
       oneOffPlannedExpenses: [],
+      goals: [],
       transactions: [],
       notes: [{
         id: 'n-bienvenida',
@@ -199,6 +200,11 @@
         id: String(x.id || uid()), title: String(x.title || 'Sin título'), amount: round2(x.amount),
         isApprox: !!x.isApprox, activeInSim: x.activeInSim !== false
       })),
+      // metas: compras o ahorros con fecha ({ kind: 'buy' | 'save' })
+      goals: arr(raw.goals).filter((x) => x && isNum(x.amount)).map((x) => ({
+        id: String(x.id || uid()), title: String(x.title || 'Sin título'), amount: round2(Math.abs(x.amount)),
+        date: isValidISO(x.date) ? x.date : todayISO(), kind: x.kind === 'save' ? 'save' : 'buy', active: x.active !== false
+      })),
       transactions: arr(raw.transactions).filter((x) => x && isNum(x.amount)).map((x) => ({
         id: String(x.id || uid()), date: isValidISO(x.date) ? x.date : todayISO(), title: String(x.title || ''),
         amount: round2(Math.abs(x.amount)), type: x.type === 'income' ? 'income' : 'expense', account: acc(x.account),
@@ -246,6 +252,8 @@
     hide: (() => { try { return localStorage.getItem(STORAGE_KEY + '_hide') === '1'; } catch (e) { return false; } })(),
     costTab: 'subs',
     toolsTab: 'notes',
+    planTab: 'goals',
+    tweaks: new Set(),   // cambios de prueba en Metas (no tocan los datos)
     lastTotal: null,
     calc: { from: todayISO(), to: state.settings.nextCutoffDate, billingDay: 20, exclude: true, splitTotal: '', splitPeople: 2, price: 4.99, users: 50, commission: 15 }
   };
@@ -277,6 +285,52 @@
     return { on: !!c.on, amount: isNum(c.amount) ? c.amount : u.amount };
   }
 
+  /** Próximos cuatro días 20, para elegir el corte de un toque. */
+  function quickCutoffs() {
+    const out = [];
+    let from = isoAddDays(todayISO(), 1);
+    while (out.length < 4) { const d = nextBillingDate(from, CUTOFF_DAY); out.push({ iso: d, label: fmtDate(d, false) }); from = isoAddDays(d, 1); }
+    return out;
+  }
+
+  /* ---------------- Metas ----------------
+     Usan el mismo plan que el simulador ("Tu plan"), sin los ingresos extra:
+     lo que hay que ganar de más es justo lo que calculan. */
+  const goalEvent = (g) => ({ id: g.id, day: dayNum(g.date), amount: -g.amount, label: g.title });
+  const goalsUntil = (end) => state.goals.filter((g) => g.active && dayNum(g.date) <= dayNum(end));
+  const goalHorizon = (date) => (dayNum(date) <= dayNum(state.simulator.cutoffDate) ? state.simulator.cutoffDate : nextBillingDate(date, CUTOFF_DAY));
+  const fmtDay = (n) => fmtDate(isoAddDays(todayISO(), n - dayNum(todayISO())), false);
+
+  function planInput(end, tweaks = ui.tweaks) {
+    const sim = state.simulator, start = simStart(), s = dayNum(start), e = dayNum(end);
+    const events = [];
+    let opening = 0;
+    if (sim.includeLiquidity) opening += liquidity();
+    if (sim.includePending) opening += sumBy(state.pendingIncome);
+    state.uncertainIncome.forEach((u) => { const c = uncertainSim(u); if (c.on || tweaks.has('unc:' + u.id)) opening += c.amount; });
+    if (sim.includeAllowance) for (let k = 1; k <= weeksInfo(start, end).full; k++) events.push({ day: s + 7 * k, amount: state.settings.weeklyAllowance, label: 'Paga semanal' });
+    simSubs().forEach((x) => {
+      if (tweaks.has('sub:' + x.id)) return;
+      billingDates(subFrom(x, start), end, x.billingDay, sim.excludeCutoffDay).forEach((d) => events.push({ day: dayNum(d), amount: -x.amount, label: x.title }));
+    });
+    // los gastos puntuales no tienen fecha: se cuentan al final del plazo
+    state.oneOffPlannedExpenses.forEach((o) => { if (o.activeInSim && !tweaks.has('one:' + o.id)) events.push({ day: e, amount: -oneOffSimAmount(o), label: o.title }); });
+    return { start: s, end: e, opening: round2(opening), events };
+  }
+  const withGoals = (input, goals) => ({ ...input, events: [...input.events, ...goals.map(goalEvent)] });
+
+  /** Cambios posibles para cubrir lo que falta, con lo que aporta cada uno hasta el corte. */
+  function tweakOptions(end) {
+    const start = simStart(), out = [];
+    state.uncertainIncome.forEach((u) => { const c = uncertainSim(u); if (!c.on) out.push({ key: 'unc:' + u.id, label: u.title, sub: 'Si al final te llega', gain: c.amount }); });
+    state.oneOffPlannedExpenses.forEach((o) => { if (o.activeInSim) out.push({ key: 'one:' + o.id, label: o.title, sub: 'Si no haces este gasto', gain: oneOffSimAmount(o) }); });
+    simSubs().forEach((x) => {
+      const n = billingDates(subFrom(x, start), end, x.billingDay, state.simulator.excludeCutoffDay).length;
+      if (n) out.push({ key: 'sub:' + x.id, label: x.title, sub: `${x.planned ? 'Si no la coges' : 'Si la pausas'} · ${n} cobro${n === 1 ? '' : 's'}`, gain: round2(n * x.amount) });
+    });
+    return out.filter((o) => o.gain > 0);
+  }
+
   /** Motor determinista. mode: 'conservative' | 'current' | 'optimistic' */
   function simulate(mode) {
     const sim = state.simulator;
@@ -306,6 +360,7 @@
       });
     }
     state.oneOffPlannedExpenses.forEach((o) => { if (o.activeInSim) outLines.push({ label: o.title, sub: 'Gasto puntual', amount: oneOffSimAmount(o) }); });
+    if (valid) goalsUntil(end).forEach((g) => outLines.push({ label: g.title, sub: `${g.kind === 'save' ? 'Ahorro' : 'Compra'} · ${fmtDate(g.date, false)}`, amount: g.amount }));
     const totalIn = sumBy(inLines), totalOut = sumBy(outLines);
     return {
       mode, start, end, valid, weeks: w, inLines, outLines, totalIn, totalOut,
@@ -456,11 +511,20 @@
   const VIEWS = [
     { id: 'inicio', label: 'Inicio', icon: I.home },
     { id: 'costes', label: 'Costes', icon: I.repeat },
-    { id: 'simulador', label: 'Simulador', icon: I.chart },
+    { id: 'plan', label: 'Plan', icon: I.target },
     { id: 'notas', label: 'Notas', icon: I.note }
   ];
   function isIOS() { const ua = navigator.userAgent || ''; return /iphone|ipad|ipod/i.test(ua) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1); }
   function isStandalone() { return (window.matchMedia && matchMedia('(display-mode: standalone)').matches) || navigator.standalone === true; }
+
+  /** Traduce enlaces antiguos (#simulador, #caja…) a la sección actual. */
+  function resolveView(id) {
+    if (id === 'simulador') ui.planTab = 'sim';
+    if (id === 'metas') ui.planTab = 'goals';
+    const alias = { simulador: 'plan', metas: 'plan', caja: 'inicio', suscripciones: 'costes', calculadora: 'notas' };
+    id = alias[id] || id;
+    return VIEWS.some((v) => v.id === id) ? id : 'inicio';
+  }
 
   function renderChrome() {
     document.getElementById('header').innerHTML = `
@@ -471,9 +535,20 @@
         <button class="btn btn-green btn-sm desk-only" data-action="fab">${I.plus}Añadir</button>
         <button class="icon-btn" data-action="settings" aria-label="Ajustes" title="Ajustes">${I.settings}</button>
       </div>`;
-    const tb = (v) => `<button data-nav="${v.id}" class="${ui.view === v.id ? 'on' : ''}" aria-label="${v.label}">${v.icon}<span>${v.label}</span></button>`;
-    document.getElementById('tabbar').innerHTML = tb(VIEWS[0]) + tb(VIEWS[1])
-      + `<button class="fab" data-action="fab" aria-label="Añadir">${I.plus}</button>` + tb(VIEWS[2]) + tb(VIEWS[3]);
+    // La barra se crea una vez y luego solo se actualiza, para que el indicador se deslice
+    const bar = document.getElementById('tabbar');
+    if (!bar.firstElementChild) {
+      const tb = (v) => `<button data-nav="${v.id}">${v.icon}<span>${v.label}</span></button>`;
+      bar.innerHTML = '<i class="tab-ind" aria-hidden="true"></i>' + tb(VIEWS[0]) + tb(VIEWS[1])
+        + `<button class="fab" data-action="fab" aria-label="Añadir">${I.plus}</button>` + tb(VIEWS[2]) + tb(VIEWS[3]);
+    }
+    const pos = VIEWS.findIndex((v) => v.id === ui.view);
+    bar.style.setProperty('--i', pos < 2 ? pos : pos + 1);
+    bar.querySelectorAll('[data-nav]').forEach((b) => {
+      const on = b.dataset.nav === ui.view;
+      b.classList.toggle('on', on);
+      if (on) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current');
+    });
   }
 
   function greeting() {
@@ -482,7 +557,7 @@
   }
 
   function setView(id) {
-    if (!VIEWS.some((v) => v.id === id)) id = 'inicio';
+    id = resolveView(id);
     const changed = ui.view !== id;
     ui.view = id;
     try { if (location.hash !== '#' + id) history.replaceState(null, '', '#' + id); } catch (e) { /* visor */ }
@@ -492,7 +567,7 @@
 
   function render(animate = false) {
     renderChrome();
-    const map = { inicio: viewHome, costes: viewCosts, simulador: viewSim, notas: viewTools };
+    const map = { inicio: viewHome, costes: viewCosts, plan: viewPlan, notas: viewTools };
     const el = document.getElementById('view');
     el.innerHTML = `<div class="${animate ? 'view' : ''}">${map[ui.view]()}</div>`;
     el.querySelectorAll('input.range').forEach(paintRange);
@@ -551,9 +626,9 @@
       </div>
 
       <div class="tiles">
-        <button class="tile" data-action="home-tab" data-v="pending"><small><i></i>Con lo seguro</small><b>${eurShort(total + pendingSum)}</b><span class="pos">+${eurShort(pendingSum)}</span></button>
-        <button class="tile" data-action="home-tab" data-v="doubt"><small><i class="warn"></i>Con lo dudoso</small><b>${eurShort(total + pendingSum + doubtSum)}</b><span class="warn">+${eurShort(doubtSum)}</span></button>
-        <button class="tile" data-nav="costes"><small><i class="lav"></i>Tras el ${nc.date ? fmtDate(nc.date, false) : 'día 20'}</small><b class="${amtClass(free)}">${eurShort(free)}</b><span>−${eurShort(nc.total)} cuotas</span></button>
+        <button class="tile" data-action="home-tab" data-v="pending"><small>Con lo seguro</small><b>${eurShort(total + pendingSum)}</b><span class="pos">+${eurShort(pendingSum)}</span></button>
+        <button class="tile" data-action="home-tab" data-v="doubt"><small>Con lo dudoso</small><b>${eurShort(total + pendingSum + doubtSum)}</b><span class="warn">+${eurShort(doubtSum)}</span></button>
+        <button class="tile" data-nav="costes"><small>Tras el ${nc.date ? fmtDate(nc.date, false) : 'día 20'}</small><b class="${amtClass(free)}">${eurShort(free)}</b><span>−${eurShort(nc.total)} cuotas</span></button>
       </div>`;
 
     let list = '';
@@ -664,7 +739,7 @@
     const subsList = `<div class="panel"><ul class="list">${state.subscriptions.filter((s) => !s.planned).map((s) => `
         <li class="item ${s.active ? '' : 'off'}">
           <span class="item-ico lav">${initial(s.title)}</span>
-          <div class="item-main tap" data-action="edit-cost" data-kind="sub" data-id="${esc(s.id)}"><b>${esc(s.title)}</b><small>Cada día ${s.billingDay}${s.startDate ? ' · desde ' + fmtDate(s.startDate, false) : ''}${s.isApprox ? ' · aproximado' : ''}${s.active ? '' : ' · pausada'}</small></div>
+          <div class="item-main tap" data-action="edit-cost" data-kind="sub" data-id="${esc(s.id)}"><b>${esc(s.title)}</b><small>Cada día ${s.billingDay}${s.startDate ? ' · desde ' + fmtDate(s.startDate, false) : ''}${s.active ? '' : ' · pausada'}</small></div>
           <span class="item-amt">${s.isApprox ? '~' : ''}${eur(s.amount)}</span>
           ${switchEl(`data-action="toggle-sub" data-id="${esc(s.id)}" aria-label="Activar ${esc(s.title)}"`, s.active)}
         </li>`).join('') || '<li class="empty">Sin suscripciones.</li>'}</ul>
@@ -692,13 +767,103 @@
   }
 
   /* =========================================================
-     SIMULADOR
+     PLAN: METAS + SIMULADOR
      ========================================================= */
+  function viewPlan() {
+    const t = ui.planTab;
+    return `<div class="seg plan-tabs">
+        <button class="${t === 'goals' ? 'on' : ''}" data-action="plan-tab" data-v="goals">Metas</button>
+        <button class="${t === 'sim' ? 'on' : ''}" data-action="plan-tab" data-v="sim">Simulador</button>
+      </div>${t === 'goals' ? viewGoals() : viewSim()}`;
+  }
+
+  /** Selector de fecha de corte, común a Metas y Simulador. */
+  function cutoffPicker() {
+    const cut = state.simulator.cutoffDate, q = quickCutoffs(), custom = !q.some((x) => x.iso === cut);
+    return `<div class="seg dates">${q.map((x) => `<button class="${cut === x.iso ? 'on' : ''}" data-action="sim-cutoff" data-v="${x.iso}">${x.label}</button>`).join('')}
+      <span class="date-other ${custom ? 'on' : ''}">${custom ? fmtDate(cut, false) : I.calendar}<input type="date" data-sim="cutoffDate" value="${esc(cut)}" aria-label="Otra fecha de corte"></span></div>`;
+  }
+
+  /** Cuánto hay que ganar de más al día, a la semana y al mes. */
+  function paceHTML(stages) {
+    const s = stages[0], p = MarioPlan.pace(s.perDay);
+    const cell = (v, l) => `<div><b>${eur(v)}</b><small>${l}</small></div>`;
+    const later = stages.slice(1).map((x) => `Después, hasta el ${fmtDay(x.to)}, te basta con ${eur(MarioPlan.pace(x.perDay).day)} al día.`).join(' ');
+    return `<div class="pace">${cell(p.day, 'al día')}${cell(p.week, 'a la semana')}${cell(p.month, 'al mes')}</div>
+      <p class="pace-note">Ganando esto de más hasta el ${fmtDay(s.to)} (${s.days} día${s.days === 1 ? '' : 's'}) no bajas de 0 €.${later ? ' ' + later : ''}</p>`;
+  }
+
+  function goalsResult() {
+    const end = state.simulator.cutoffDate;
+    if (dayNum(end) <= dayNum(simStart())) return null;
+    const input = planInput(end), goals = goalsUntil(end);
+    return {
+      end, goals, input,
+      base: MarioPlan.analyze(input),
+      all: MarioPlan.analyze(withGoals(input, goals)),
+      split: MarioPlan.splitByGoal(input, goals.map((g) => ({ id: g.id, day: dayNum(g.date), amount: g.amount, label: g.title })))
+    };
+  }
+
+  function goalsHero(r) {
+    if (!r) return '<section class="hero plain"><div class="hero-label">Elige una fecha de corte futura</div><div class="hero-pad"></div></section>';
+    const goalSum = sumBy(r.goals), short = r.all.missing > 0, cut = fmtDate(r.end, false);
+    const label = short ? `Te faltan para llegar al ${cut}` : r.goals.length ? 'Te sobran con tus metas pagadas' : `Puedes gastar hasta el ${cut}`;
+    let note = '';
+    if (short && goalSum && r.base.missing > 0 && r.base.missing !== -r.base.balance) note = `${eur(r.base.missing)} ya te faltaban sin metas.`;
+    else if (!short && r.all.margin < r.all.balance) note = `Tu día más justo es el ${fmtDay(r.all.lowDay)}.`;
+    return `<section class="hero plain goal-hero">
+      <div class="hero-label">${label}</div>
+      <div class="hero-amount ${short ? 'neg' : 'pos-c'}">${moneyHTML(short ? r.all.missing : r.all.margin)}</div>
+      ${r.goals.length ? `<div class="sum-line"><span>Sin metas<b>${eurSigned(r.base.balance)}</b></span><i>−</i><span>Metas<b>${eur(goalSum)}</b></span><i>=</i><span>El ${cut}<b class="${amtClass(r.all.balance)}">${eurSigned(r.all.balance)}</b></span></div>` : ''}
+      ${short ? paceHTML(r.all.stages) : ''}
+      ${note ? `<p class="pace-note">${note}</p>` : ''}
+    </section>`;
+  }
+
+  function goalRow(g, s) {
+    const late = g.active && !s;
+    const status = !g.active ? 'sin contar' : late ? 'después del corte' : s.missing > 0 ? `<em class="neg">faltan ${eurShort(s.missing)}</em>` : '<em class="pos">te llega</em>';
+    return `<li class="item ${g.active && !late ? '' : 'off'}">
+      <span class="item-ico ${g.kind === 'save' ? 'pos' : 'lav'}">${g.kind === 'save' ? I.piggy : I.bag}</span>
+      <div class="item-main tap" data-action="edit-goal" data-id="${esc(g.id)}"><b>${esc(g.title)}</b><small>${fmtDate(g.date, false)} · ${status}</small>
+        ${s ? `<span class="bar"><i class="${s.missing > 0 ? '' : 'full'}" style="width:${g.amount ? clamp((s.covered / g.amount) * 100, 0, 100) : 100}%"></i></span>` : ''}</div>
+      <span class="item-amt">${eur(g.amount)}</span>
+      ${switchEl(`data-action="goal-toggle" data-id="${esc(g.id)}" aria-label="Contar ${esc(g.title)}"`, g.active)}
+    </li>`;
+  }
+
+  function viewGoals() {
+    const r = goalsResult(), sim = state.simulator;
+    const counting = [
+      sim.includeLiquidity && 'dinero actual',
+      sim.includePending && 'pendiente',
+      sim.includeAllowance && state.settings.weeklyAllowance > 0 && 'pagas',
+      state.uncertainIncome.some((u) => uncertainSim(u).on) && 'algo en duda'
+    ].filter(Boolean);
+    const trial = r ? tweakOptions(r.end).filter((o) => ui.tweaks.has(o.key)) : [];
+    const left = `${goalsHero(r)}
+      ${trial.length ? `<div class="trial"><span>Probando ${trial.length} cambio${trial.length === 1 ? '' : 's'}: +${eurShort(sumBy(trial, (o) => o.gain))}</span><button class="link" data-action="tweaks-clear">Quitar</button></div>` : ''}
+      <div class="row-btns">
+        <button class="btn btn-ghost btn-sm" data-action="tweaks">${I.sliders}Probar cambios</button>
+        <button class="btn btn-ghost btn-sm" data-action="goal-steps">${I.list}Paso a paso</button>
+      </div>`;
+    const rows = [...state.goals].sort((a, b) => dayNum(a.date) - dayNum(b.date)).map((g) => goalRow(g, r && r.split.find((x) => x.id === g.id))).join('');
+    const right = `
+      <div class="label-row first"><h4>Llegar hasta el</h4></div>
+      ${cutoffPicker()}
+      <div class="panel">
+        <ul class="list">${rows || '<li class="empty"><b>¿Qué te quieres comprar?</b>Pon el precio y la fecha, y verás si te llega o cuánto tendrías que ganar al día, a la semana y al mes.</li>'}</ul>
+        <button class="add-row" data-action="edit-goal">${I.plus}Añadir meta</button>
+      </div>
+      <button class="counting" data-action="goal-sources"><span>Contando con: <b>${counting.join(', ') || 'nada'}</b></span><em>Cambiar</em></button>`;
+    return `<div class="split"><div class="col-main">${left}</div><div class="col-side">${right}</div></div>`;
+  }
+
   function viewSim() {
     const sim = state.simulator;
     const res = { conservative: simulate('conservative'), current: simulate('current'), optimistic: simulate('optimistic') };
     const r = res[sim.view];
-    const quick = QUICK_CUTOFFS.some((q) => q.iso === sim.cutoffDate);
     const a = state.settings.weeklyAllowance;
     const w = res.current.weeks;
 
@@ -719,29 +884,31 @@
         <button class="btn btn-ghost btn-sm" data-action="sim-options">${I.settings}Opciones</button>
       </div>`;
 
-    const chip = (on, attrs, label, val, tone = 'pos') => `<button class="tchip ${tone} ${on ? 'on' : ''}" ${attrs}><span class="dot">${I.check}</span><span class="t">${label}</span><b>${val}</b></button>`;
+    const chip = (on, attrs, label, val, tone = 'pos') => `<button class="tchip ${tone} ${on ? 'on' : ''}" ${attrs} aria-pressed="${on}"><span class="t"><span>${label}</span><b>${val}</b></span><span class="dot">${I.check}</span></button>`;
     const right = `
-      <div class="label-row" style="margin-top:6px"><h4>Fecha de corte</h4></div>
-      <div class="pills">
-        ${QUICK_CUTOFFS.map((q) => `<button class="pill ${sim.cutoffDate === q.iso ? 'on' : ''}" data-action="sim-cutoff" data-v="${q.iso}">${q.label}</button>`).join('')}
-        <label class="pill ${quick ? '' : 'on'}">${I.calendar}${quick ? 'Otra' : fmtDate(sim.cutoffDate)}<input type="date" data-sim="cutoffDate" value="${esc(sim.cutoffDate)}" aria-label="Otra fecha de corte"></label>
-      </div>
+      <div class="label-row first"><h4>Fecha de corte</h4></div>
+      ${cutoffPicker()}
 
       <div class="label-row"><h4>Qué entra en tu plan</h4>${state.oneOffPlannedExpenses.length || state.uncertainIncome.length ? '<button class="link" data-action="sim-adjust">Ajustar importes</button>' : ''}</div>
-      <div class="pills">
+      <div class="tgrid">
         ${chip(sim.includeLiquidity, 'data-action="sim-toggle" data-k="includeLiquidity"', 'Dinero actual', eurShort(liquidity()))}
         ${chip(sim.includePending, 'data-action="sim-toggle" data-k="includePending"', 'Pendiente', eurShort(sumBy(state.pendingIncome)))}
-        ${chip(sim.includeAllowance, 'data-action="sim-toggle" data-k="includeAllowance"', `Pagas ${w.full}×${eurShort(a).replace(' €', '')}`, eurShort(w.full * a))}
+        ${chip(sim.includeAllowance, 'data-action="sim-toggle" data-k="includeAllowance"', `Pagas · ${w.full} semanas`, eurShort(w.full * a))}
         ${state.uncertainIncome.map((u) => { const c = uncertainSim(u); return chip(c.on, `data-action="sim-unc" data-id="${esc(u.id)}"`, esc(u.title), eurShort(c.amount), 'warn'); }).join('')}
       </div>
 
       ${plannedSubs().length ? `<div class="label-row"><h4>Suscripciones planeadas</h4></div>
-      <div class="pills">
+      <div class="tgrid">
         ${plannedSubs().map((s) => chip(s.active, `data-action="sim-planned" data-id="${esc(s.id)}"`, `${esc(s.title)} · ${fmtDate(s.startDate || todayISO(), false)}`, `−${eurShort(s.amount)}/mes`, 'neg')).join('')}
       </div>` : ''}
 
+      ${state.goals.length ? `<div class="label-row"><h4>Metas</h4></div>
+      <div class="tgrid">
+        ${state.goals.map((g) => chip(g.active, `data-action="goal-toggle" data-id="${esc(g.id)}"`, `${esc(g.title)} · ${fmtDate(g.date, false)}`, dayNum(g.date) <= dayNum(sim.cutoffDate) ? '−' + eurShort(g.amount) : 'tras el corte', 'neg')).join('')}
+      </div>` : ''}
+
       <div class="label-row"><h4>Gastos puntuales</h4></div>
-      <div class="pills">
+      <div class="tgrid">
         ${state.oneOffPlannedExpenses.map((o) => chip(o.activeInSim, `data-action="sim-oneoff" data-id="${esc(o.id)}"`, esc(o.title), '−' + eurShort(oneOffSimAmount(o)), 'neg')).join('') || '<span class="muted" style="font-size:13px">Añádelos en Costes.</span>'}
       </div>
 
@@ -777,7 +944,7 @@
           <label class="field"><span>Desde</span><input class="input" type="date" data-calc="from" value="${esc(c.from)}"></label>
           <label class="field"><span>Hasta</span><input class="input" type="date" data-calc="to" value="${esc(c.to)}"></label>
         </div>
-        <div class="pills" style="margin-top:10px">${QUICK_CUTOFFS.map((q) => `<button class="pill ${c.to === q.iso ? 'on' : ''}" data-action="calc-to" data-v="${q.iso}">Hasta ${q.label}</button>`).join('')}</div>
+        <div class="pills" style="margin-top:10px">${quickCutoffs().map((q) => `<button class="pill ${c.to === q.iso ? 'on' : ''}" data-action="calc-to" data-v="${q.iso}">${q.label}</button>`).join('')}</div>
       </div>
       <div id="calc-time" style="margin-top:12px">${calcTimeResults()}</div>
       <div class="box">
@@ -975,14 +1142,101 @@
     });
   }
 
-  function payOneOffSheet(id) {
-    const o = findById('oneOffPlannedExpenses', id);
+  /** Lo que supondría una meta, calculado mientras se escribe. */
+  function goalPreview(amount, date, id) {
+    if (!(amount > 0) || !isValidISO(date)) return '<p class="pace-note">Pon precio y fecha para ver si te llega.</p>';
+    const end = goalHorizon(date);
+    if (dayNum(end) <= dayNum(simStart())) return '<p class="pace-note">Elige antes una fecha de corte futura.</p>';
+    const input = withGoals(planInput(end), goalsUntil(end).filter((g) => g.id !== id));
+    const before = MarioPlan.analyze(input);
+    const after = MarioPlan.analyze(withGoals(input, [{ id: 'nueva', title: '', amount, date }]));
+    if (!after.missing) return `<div class="pv-head pos">Te llega</div><p class="pace-note">Aún podrías gastar ${eur(after.margin)} más hasta el ${fmtDate(end, false)}.</p>`;
+    return `<div class="pv-head neg">Te faltan ${eur(after.missing)}</div>${paceHTML(after.stages)}${before.missing > 0 ? `<p class="pace-note">De eso, ${eur(before.missing)} ya te faltaban sin esta meta.</p>` : ''}`;
+  }
+
+  function goalSheet(id = null) {
+    const g = id ? findById('goals', id) : null;
+    const eve = isoAddDays(state.simulator.cutoffDate, -1);
+    const date = g ? g.date : dayNum(eve) > dayNum(todayISO()) ? eve : isoAddDays(todayISO(), 30);
+    openSheet({
+      title: g ? 'Editar meta' : 'Nueva meta',
+      body: `<form class="form" data-form="goal" data-id="${esc(id || '')}" autocomplete="off">
+        ${segRadio('kind', [['buy', 'Comprar algo'], ['save', 'Ahorrar']], g ? g.kind : 'buy', 'sm')}
+        <div class="big-amount"><input name="amount" type="text" inputmode="decimal" placeholder="0" value="${esc(toInputNum(g ? g.amount : ''))}" aria-label="Importe" data-autofocus></div>
+        <div class="form-row">
+          <label class="field"><span id="g-name">Qué es</span><input class="input" name="title" maxlength="80" required value="${esc(g?.title || '')}"></label>
+          <label class="field"><span>Para cuándo</span><input class="input" type="date" name="date" required value="${esc(date)}"></label>
+        </div>
+        <div class="preview" id="g-preview" aria-live="polite"></div>
+        <button class="btn btn-white btn-block" type="submit">${g ? 'Guardar' : 'Añadir meta'}</button>
+        ${g ? `<div class="row-btns" style="margin-top:0">
+          <button type="button" class="btn btn-green btn-sm" data-action="goal-done" data-id="${esc(id)}">${I.check}${g.kind === 'save' ? 'Conseguido' : 'Comprado'}</button>
+          <button type="button" class="btn btn-danger btn-sm" data-action="delete-goal" data-id="${esc(id)}">${I.trash}Eliminar</button></div>` : ''}
+      </form>`,
+      onMount: (s) => {
+        const f = s.querySelector('form');
+        const sync = () => {
+          const saving = f.kind.value === 'save';
+          f.title.placeholder = saving ? 'Ej. Colchón' : 'Ej. Móvil';
+          s.querySelector('#g-name').textContent = saving ? 'Para qué' : 'Qué es';
+          s.querySelector('#g-preview').innerHTML = goalPreview(parseAmount(f.amount.value), f.date.value, id);
+        };
+        f.addEventListener('input', sync);
+        sync();
+      }
+    });
+  }
+
+  function tweaksResult() {
+    const r = goalsResult();
+    if (!r) return '<p class="pace-note">Elige una fecha de corte futura.</p>';
+    if (!r.all.missing) return `<div class="pv-head pos">Llegas al ${fmtDate(r.end, false)}</div><p class="pace-note">Y te quedan ${eur(r.all.margin)} de margen.</p>`;
+    return `<div class="pv-head neg">Te faltan ${eur(r.all.missing)}</div>${paceHTML(r.all.stages)}`;
+  }
+  function tweaksSheet() {
+    const opts = tweakOptions(state.simulator.cutoffDate);
+    openSheet({
+      title: 'Probar cambios',
+      body: `<div class="preview" id="tw-result">${tweaksResult()}</div>
+        <p class="hint" style="margin:12px 0 4px">Es una prueba: no cambia tus costes ni tu dinero.</p>
+        <ul class="list flat">${opts.map((o) => `<li class="item"><div class="item-main"><b>${esc(o.label)}</b><small>${esc(o.sub)}</small></div><span class="item-amt pos">+${eur(o.gain)}</span>${switchEl(`data-action="tweak" data-key="${esc(o.key)}" aria-label="${esc(o.label)}"`, ui.tweaks.has(o.key), 'lav')}</li>`).join('') || '<li class="empty">No hay nada que cambiar en este plazo.</li>'}</ul>
+        <button class="btn btn-white btn-block" data-sheet-close style="margin-top:12px">Listo</button>`
+    });
+  }
+
+  function goalStepsSheet() {
+    const r = goalsResult();
+    if (!r) { toast('Elige una fecha de corte futura', 'info'); return; }
+    openSheet({
+      title: `Paso a paso hasta el ${fmtDate(r.end, false)}`,
+      body: `<p>Cómo iría tu dinero sin ganar nada de más. El pendiente se cuenta desde hoy y los gastos puntuales, al final.</p>
+        <ul class="lines"><li><span>Con lo que cuentas<small>${fmtDay(r.input.start)}</small></span><span>${eur(r.input.opening)}</span></li>
+        ${r.all.rows.map((x) => `<li><span>${esc(x.label)}<small>${fmtDay(x.day)} · ${x.amount > 0 ? '+' : '−'}${eur(Math.abs(x.amount))}</small></span><span class="${x.balance < 0 ? 'neg' : ''}">${x.balance < 0 ? '−' : ''}${eur(Math.abs(x.balance))}</span></li>`).join('')}</ul>`
+    });
+  }
+
+  function goalSourcesSheet() {
+    const sim = state.simulator, weeks = weeksInfo(simStart(), sim.cutoffDate).full;
+    const row = (label, val, attrs, on) => `<div class="opt-row"><span>${label}<small>${val}</small></span>${switchEl(`${attrs} aria-label="${label}"`, on)}</div>`;
+    openSheet({
+      title: 'Con qué dinero cuentas',
+      body: `${row('Dinero actual', eurShort(liquidity()), 'data-action="sim-toggle" data-k="includeLiquidity"', sim.includeLiquidity)}
+        ${row('Pendiente', eurShort(sumBy(state.pendingIncome)), 'data-action="sim-toggle" data-k="includePending"', sim.includePending)}
+        ${row('Pagas', `${weeks} semanas · ${eurShort(weeks * state.settings.weeklyAllowance)}`, 'data-action="sim-toggle" data-k="includeAllowance"', sim.includeAllowance)}
+        ${state.uncertainIncome.map((u) => { const c = uncertainSim(u); return row(esc(u.title), `${eurShort(c.amount)} en duda`, `data-action="sim-unc" data-id="${esc(u.id)}"`, c.on); }).join('')}
+        <p class="sheet-foot">Es lo mismo que «Tu plan» en el Simulador, sin los ingresos extra de la app.</p>
+        <button class="btn btn-white btn-block" data-sheet-close style="margin-top:12px">Listo</button>`
+    });
+  }
+
+  function payOneOffSheet(id, coll = 'oneOffPlannedExpenses') {
+    const o = findById(coll, id);
     if (!o) return;
     openSheet({
       title: 'Pagar ' + o.title,
-      body: `<form class="form" data-form="pay" data-id="${esc(id)}" autocomplete="off">
+      body: `<form class="form" data-form="pay" data-id="${esc(id)}" data-coll="${coll}" autocomplete="off">
         <div class="big-amount neg"><input name="amount" type="text" inputmode="decimal" value="${esc(toInputNum(o.amount))}" aria-label="Importe pagado" data-autofocus></div>
-        <p class="hint">Se descuenta ahora y sale de tus gastos planificados.</p>
+        <p class="hint">Se descuenta ahora y sale de ${coll === 'goals' ? 'tus metas' : 'tus gastos planificados'}.</p>
         <div class="field"><span>Pagado con</span>${segRadio('account', [['cash', 'Efectivo'], ['card', 'Tarjeta']], 'card')}</div>
         <button class="btn btn-white btn-block" type="submit">Registrar pago</button>
       </form>`
@@ -1090,7 +1344,7 @@
         <button class="btn btn-danger" data-action="restore-defaults">${I.reset}Borrar todo y empezar de cero</button>
       </div>
       ${storageOK ? '' : '<div class="note-chip neg">Este visor no guarda datos: exporta un JSON.</div>'}
-      <p class="sheet-foot">MarioCash · tus datos se guardan solo en este dispositivo.</p>`
+      <p class="sheet-foot">MarioCash · versión ${APP_VERSION}<br>Tus datos se guardan solo en este dispositivo.</p>`
     });
   }
 
@@ -1171,6 +1425,7 @@
     switch (action) {
       case 'fab':
         if (ui.view === 'costes') costSheet(ui.costTab);
+        else if (ui.view === 'plan' && ui.planTab === 'goals') goalSheet();
         else if (ui.view === 'notas' && ui.toolsTab === 'notes') noteSheet();
         else addMoneySheet('expense');
         break;
@@ -1182,6 +1437,34 @@
         render();
         break;
       case 'cost-tab': ui.costTab = el.dataset.v; render(); break;
+      case 'plan-tab': ui.planTab = el.dataset.v; render(); break;
+      case 'edit-goal': goalSheet(id || null); break;
+      case 'goal-toggle': { const g = findById('goals', id); if (g) { g.active = !g.active; save(); render(); } break; }
+      case 'goal-steps': goalStepsSheet(); break;
+      case 'goal-sources': goalSourcesSheet(); break;
+      case 'goal-done': {
+        const g = findById('goals', id);
+        if (!g) return;
+        if (g.kind === 'buy') { payOneOffSheet(id, 'goals'); return; }
+        if (!await confirmSheet({ title: 'Meta conseguida', message: `«${esc(g.title)}» saldrá de tus metas. Tu dinero no cambia.`, okLabel: 'Conseguido' })) return;
+        takeFrom('goals', id); save(); render(); toast('Meta conseguida', 'pos');
+        break;
+      }
+      case 'delete-goal': {
+        const g = findById('goals', id);
+        if (!g) return;
+        if (!await confirmSheet({ title: 'Eliminar meta', message: `¿Eliminar «${esc(g.title)}»?`, okLabel: 'Eliminar', danger: true })) return;
+        takeFrom('goals', id); save(); render();
+        break;
+      }
+      case 'tweaks': tweaksSheet(); break;
+      case 'tweaks-clear': ui.tweaks.clear(); render(); break;
+      case 'tweak': {
+        if (el.checked) ui.tweaks.add(el.dataset.key); else ui.tweaks.delete(el.dataset.key);
+        document.getElementById('tw-result').innerHTML = tweaksResult();
+        render();
+        break;
+      }
       case 'tools-tab': ui.toolsTab = el.dataset.v; render(); break;
       case 'edit-balances': balancesSheet(); break;
       case 'edit-item': editItemSheet(coll, id); break;
@@ -1388,13 +1671,30 @@
         toast(existing ? 'Guardado' : isPlanned ? `Planeada desde el ${fmtDate(data.startDate, false)}` : `${isSub ? 'Suscripción' : 'Gasto puntual'} añadido`, 'pos');
         break;
       }
+      case 'goal': {
+        const amount = parseAmount(get('amount')), title = get('title'), date = get('date');
+        if (!(amount > 0)) return bad('amount', 'Pon un importe');
+        if (!title) return bad('title', 'Escribe qué es');
+        if (!isValidISO(date)) return bad('date', 'Pon una fecha');
+        const g = form.dataset.id ? findById('goals', form.dataset.id) : null;
+        const data = { title, amount, date, kind: get('kind') === 'save' ? 'save' : 'buy' };
+        if (g) Object.assign(g, data); else state.goals.push({ id: uid(), active: true, ...data });
+        // si la fecha cae después del corte, se amplía el plazo para que la meta cuente
+        const end = goalHorizon(date), moved = end !== state.simulator.cutoffDate;
+        state.simulator.cutoffDate = end;
+        ui.view = 'plan'; ui.planTab = 'goals';
+        save(); closeSheet(); render();
+        toast(moved ? `Guardada. Plazo ampliado al <b>${fmtDate(end, false)}</b>` : g ? 'Meta guardada' : 'Meta añadida', 'pos');
+        break;
+      }
       case 'pay': {
-        const id = form.dataset.id, o = findById('oneOffPlannedExpenses', id);
+        const coll = form.dataset.coll === 'goals' ? 'goals' : 'oneOffPlannedExpenses';
+        const id = form.dataset.id, o = findById(coll, id);
         if (!o) return closeSheet();
         const amount = parseAmount(get('amount'));
         if (!(amount > 0)) return bad('amount', 'Importe no válido');
-        const restore = takeFrom('oneOffPlannedExpenses', id);
-        const tx = applyTx({ title: o.title, amount, type: 'expense', account: get('account'), tag: 'project', sourceAction: 'oneoff', restore });
+        const restore = takeFrom(coll, id);
+        const tx = applyTx({ title: o.title, amount, type: 'expense', account: get('account'), tag: coll === 'goals' ? 'personal' : 'project', sourceAction: coll === 'goals' ? 'goal' : 'oneoff', restore });
         closeSheet(); render();
         toast(`Pagado <b>−${eur(tx.amount)}</b> · ${ACCOUNTS[tx.account]}`, 'neg', { undo: true });
         break;
@@ -1440,7 +1740,7 @@
   /* ---------------- Entradas en vivo ---------------- */
   let saveTimer = null;
   const saveSoon = () => { clearTimeout(saveTimer); saveTimer = setTimeout(save, 250); };
-  function refreshSimView() { if (ui.view === 'simulador') render(); }
+  function refreshSimView() { if (ui.view === 'plan') render(); }
 
   function handleInput(e) {
     const t = e.target, sim = state.simulator;
@@ -1493,7 +1793,7 @@
       const nav = e.target.closest('[data-nav]');
       if (nav) { e.preventDefault(); closeSheet(); setView(nav.dataset.nav); return; }
       // Selector de fecha "Otra": abrir el calendario nativo
-      const dp = e.target.closest('.pill input[type="date"]');
+      const dp = e.target.closest('.date-other input[type="date"]');
       if (dp && typeof dp.showPicker === 'function') { try { dp.showPicker(); } catch (err) { /* noop */ } }
       const a = e.target.closest('[data-action]');
       if (!a || a.tagName === 'INPUT') return;
@@ -1542,11 +1842,7 @@
   function init() {
     fixSafeArea();
     const id = location.hash.slice(1);
-    if (VIEWS.some((v) => v.id === id)) ui.view = id;
-    // compatibilidad con los enlaces de la versión anterior
-    if (id === 'caja') ui.view = 'inicio';
-    if (id === 'suscripciones') ui.view = 'costes';
-    if (id === 'calculadora') ui.view = 'notas';
+    ui.view = resolveView(id);
     bind();
     setupPWA();
     render(true);

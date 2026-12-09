@@ -1,9 +1,10 @@
 /* MarioCash — Service Worker (offline app shell) */
-const CACHE = 'mariocash-shell-v7';
+const CACHE = 'mariocash-shell-v8';
 const SHELL = [
   './',
   './index.html',
   './styles.css',
+  './plan.js',
   './app.js',
   './manifest.webmanifest',
   './icons/icon.svg',
@@ -16,7 +17,7 @@ const SHELL = [
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
-    caches.open(CACHE).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting())
+    caches.open(CACHE).then((c) => c.addAll(SHELL.map((u) => new Request(u, { cache: 'reload' })))).then(() => self.skipWaiting())
   );
 });
 
@@ -33,10 +34,12 @@ self.addEventListener('fetch', (event) => {
   if (req.method !== 'GET') return;
   const url = new URL(req.url);
 
+  // 'no-cache' pregunta siempre al servidor: sin él, el móvil puede quedarse hasta
+  // 10 minutos con la versión anterior.
   // Navegación: red primero, caché como respaldo offline.
   if (req.mode === 'navigate') {
     event.respondWith(
-      fetch(req)
+      fetch(req, { cache: 'no-cache' })
         .then((res) => {
           const copy = res.clone();
           caches.open(CACHE).then((c) => c.put('./index.html', copy)).catch(() => {});
@@ -54,7 +57,7 @@ self.addEventListener('fetch', (event) => {
   // Recursos propios: red primero (siempre la última versión) y caché si no hay conexión.
   if (sameOrigin) {
     event.respondWith(
-      fetch(req)
+      fetch(req, { cache: 'no-cache' })
         .then((res) => {
           if (res && res.ok) {
             const copy = res.clone();

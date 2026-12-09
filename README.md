@@ -23,7 +23,8 @@ Los datos viven en cada dispositivo: usa **Exportar JSON / Importar JSON** para 
 
 ## Archivos
 - `index.html`: estructura y etiquetas PWA/iOS
-- `styles.css`: sistema de diseño (oscuro, bento grid)
-- `app.js`: estado, cálculos (fechas sin problemas de zona horaria), vistas y simulador
+- `styles.css`: sistema de diseño
+- `app.js`: estado, vistas y simulador (fechas sin problemas de zona horaria)
+- `plan.js`: cálculo de las metas (cuánto falta y cuánto ganar al día, semana y mes)
 - `sw.js`: service worker (funciona sin conexión)
 - `manifest.webmanifest`, `icons/`: instalación
