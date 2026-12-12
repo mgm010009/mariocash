@@ -482,3 +482,10 @@ input[type="date"].input { color-scheme: light; min-width: 0; }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: .01ms !important; transition-duration: .01ms !important; }
 }
+
+/* Plan: con qué dinero se cuenta */
+.money-mode { margin: -4px 0 12px; }
+.have-only .tchip:not(:first-child) { display: none; }
+.hero-sub + .hero-sub { margin-top: 4px; }
+.days-in { width: 100%; border: 0; background: none; text-align: center; font-size: 16px; font-weight: 800; color: var(--ink); outline: none; }
+.item-main em.warn { font-style: normal; font-weight: 700; color: var(--amber); }

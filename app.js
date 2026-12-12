@@ -9,7 +9,7 @@
   const ACCOUNTS = { cash: 'Efectivo', card: 'Tarjeta' };
   const TAGS = { personal: 'Personal', project: 'Proyecto' };
   const MONTHS = ['ene', 'feb', 'mar', 'abr', 'may', 'jun', 'jul', 'ago', 'sep', 'oct', 'nov', 'dic'];
-  const APP_VERSION = '12 · 9 dic 2026';
+  const APP_VERSION = '13 · 12 dic 2026';
   const CUTOFF_DAY = 20; // las cuotas se cobran los días 20: son los cortes naturales
 
   /* ---------------- Iconos ---------------- */
@@ -199,7 +199,9 @@
       // freq: 'week' | 'month' · weekday: 1 (lunes) a 7, 0 = sin día fijo · billingDay: día del mes
       recurringIncome: arr(raw.recurringIncome).filter((x) => x && isNum(x.amount)).map((x) => ({
         id: String(x.id || uid()), title: String(x.title || 'Ingreso'), amount: round2(Math.abs(x.amount)), ...schedule(x),
-        account: acc(x.account), active: x.active !== false, startDate: isValidISO(x.startDate) ? x.startDate : ''
+        account: acc(x.account), active: x.active !== false, startDate: isValidISO(x.startDate) ? x.startDate : '',
+        // lastPaid: último cobro ya recibido · endDate: deja de cobrarse ese día
+        lastPaid: isValidISO(x.lastPaid) ? x.lastPaid : todayISO(), endDate: isValidISO(x.endDate) ? x.endDate : ''
       })),
       subscriptions: arr(raw.subscriptions).filter((x) => x && isNum(x.amount)).map((x) => ({
         id: String(x.id || uid()), title: String(x.title || 'Sin título'), amount: round2(x.amount),
@@ -207,7 +209,9 @@
         // probable = gasto habitual sin importe ni día exactos (salir, caprichos…)
         probable: !!x.probable && !x.planned,
         // planned = suscripción aún no confirmada; startDate = cuándo empezaría a cobrarse (aprox.)
-        planned: !!x.planned, startDate: isValidISO(x.startDate) ? x.startDate : ''
+        planned: !!x.planned, startDate: isValidISO(x.startDate) ? x.startDate : '',
+        // lastPaid: último pago ya descontado (se cobran solos) · endDate: el plan termina ese día
+        lastPaid: isValidISO(x.lastPaid) ? x.lastPaid : todayISO(), endDate: isValidISO(x.endDate) ? x.endDate : '', account: x.account === 'cash' ? 'cash' : 'card'
       })),
       oneOffPlannedExpenses: arr(raw.oneOffPlannedExpenses).filter((x) => x && isNum(x.amount)).map((x) => ({
         id: String(x.id || uid()), title: String(x.title || 'Sin título'), amount: round2(x.amount),
@@ -218,6 +222,8 @@
         id: String(x.id || uid()), title: String(x.title || 'Sin título'), amount: round2(Math.abs(x.amount)),
         date: isValidISO(x.date) ? x.date : todayISO(), kind: x.kind === 'save' ? 'save' : 'buy', active: x.active !== false,
         icon: String(x.icon || ''),
+        // mode: 'days' = en unos días (fecha fija) · 'plan' = hasta el fin del plan (sigue a la fecha de corte)
+        mode: x.mode === 'plan' ? 'plan' : 'days',
         // aportaciones (negativas = dinero sacado)
         contribs: arr(x.contribs).filter((k) => k && isNum(k.amount)).map((k) => ({ id: String(k.id || uid()), date: isValidISO(k.date) ? k.date : todayISO(), amount: round2(k.amount), label: String(k.label || 'Aportación') }))
       })),
@@ -240,13 +246,14 @@
     if (!Array.isArray(raw.recurringIncome)) {
       const paga = s.transactions.find((t) => t.type === 'income' && /^(mi )?paga( semanal| de la semana)?$/i.test(t.title.trim()));
       const amount = isNum(raw.settings?.weeklyAllowance) && raw.settings.weeklyAllowance > 0 ? round2(raw.settings.weeklyAllowance) : paga ? paga.amount : 0;
-      if (amount > 0) s.recurringIncome.push({ id: 'paga', title: 'Paga semanal', amount, freq: 'week', weekday: 0, billingDay: 20, account: acc(raw.settings?.allowanceTarget), active: true, startDate: '' });
+      if (amount > 0) s.recurringIncome.push({ id: 'paga', title: 'Paga semanal', amount, freq: 'week', weekday: 0, billingDay: 20, account: acc(raw.settings?.allowanceTarget), active: true, startDate: '', lastPaid: todayISO(), endDate: '' });
     }
     const sim = s.simulator;
     if (!isValidISO(sim.cutoffDate)) sim.cutoffDate = s.settings.nextCutoffDate;
     if (sim.startDate && !isValidISO(sim.startDate)) sim.startDate = '';
     sim.extraIncome = isNum(sim.extraIncome) ? clamp(sim.extraIncome, 0, 100000) : 0;
     if (!['conservative', 'current', 'optimistic'].includes(sim.view)) sim.view = 'current';
+    if (sim.incomeMode !== 'have') sim.incomeMode = 'expected';
     if (!sim.uncertain || typeof sim.uncertain !== 'object') sim.uncertain = {};
     if (!sim.oneOffAmounts || typeof sim.oneOffAmounts !== 'object') sim.oneOffAmounts = {};
     ['excludeCutoffDay', 'includeLiquidity', 'includePending', 'includeAllowance'].forEach((k) => { sim[k] = sim[k] !== false; });
@@ -311,39 +318,68 @@
   const monthlyTotal = () => round2(sumBy(activeSubs(), perMonth) + sumBy(probableSubs().filter((s) => s.active), perMonth));
   const freqText = (x) => (x.probable ? 'Más o menos' : x.freq === 'week' ? (x.weekday ? `Cada ${WEEKDAYS[x.weekday]}` : 'Cada semana') : `Cada mes, día ${x.billingDay}`);
 
-  /** Fechas en las que se cobra o paga algo fijo, entre dos días.
-   *  Los ingresos cuentan desde mañana: lo de hoy ya estará en el saldo. */
-  function occurrences(x, startISO, endISO, { income = false, excludeEnd = false } = {}) {
-    const s = dayNum(startISO), e = dayNum(endISO);
-    const later = !!x.startDate && dayNum(x.startDate) > s;
-    const from = later ? x.startDate : income ? isoAddDays(startISO, 1) : startISO;
-    if (x.freq !== 'week') return billingDates(from, endISO, x.billingDay, excludeEnd);
-    let n = dayNum(from);
-    if (x.weekday) n += (x.weekday - weekdayOf(n) + 7) % 7;
-    else if (!later) n = s + 7;                        // sin día fijo: dentro de una semana
+  /* ---------------- Calendario de cobros y pagos ----------------
+     Cada ingreso y coste fijo guarda `lastPaid`: el último cobro o pago ya hecho
+     (o el día desde el que se empezó a contar). Lo siguiente sale de ahí, así que
+     nada se cuenta dos veces: un pago hecho deja de aparecer en el plan. */
+  const lastOf = (x) => (isValidISO(x.lastPaid) ? x.lastPaid : todayISO());
+  const later = (a, b) => (dayNum(a) >= dayNum(b) ? a : b);
+
+  /** Fechas de cobro o pago después de `after` y hasta `until`.
+   *  - excludeUntil: no cuenta lo que cae justo en `until` (el día de corte).
+   *  - endDate: la suscripción termina ese día; el último pago es el anterior,
+   *    que ya cubre hasta ese día, así que nunca hay pago en la fecha de fin. */
+  function datesOf(x, afterISO, untilISO, excludeUntil = false) {
+    const weekNoDay = x.freq === 'week' && !x.weekday;
+    let a = dayNum(afterISO);
+    if (x.startDate && dayNum(x.startDate) - 1 > a) a = dayNum(x.startDate) - (weekNoDay ? 7 : 1);
+    let u = dayNum(untilISO) - (excludeUntil ? 1 : 0);
+    if (x.endDate) u = Math.min(u, dayNum(x.endDate) - 1);
+    if (u <= a) return [];
+    if (x.freq !== 'week') return billingDates(isoOf(a + 1), isoOf(u), x.billingDay, false);
     const out = [];
-    for (; n < e || (n === e && !excludeEnd); n += 7) out.push(isoOf(n));
+    for (let n = weekNoDay ? a + 7 : a + 1 + ((x.weekday - weekdayOf(a + 1) + 7) % 7); n <= u; n += 7) out.push(isoOf(n));
     return out;
   }
-  /** Un coste probable se reparte semana a semana según los días que falten. */
+  /** Un coste probable no tiene día: se reparte semana a semana según los días que falten. */
   function spread(x, startISO, endISO) {
-    const s = dayNum(subFrom(x, startISO)), e = dayNum(endISO), perDay = (perMonth(x) * 12) / 365, out = [];
+    const s = dayNum(subFrom(x, startISO)), e = Math.min(dayNum(endISO), x.endDate ? dayNum(x.endDate) : Infinity), perDay = (perMonth(x) * 12) / 365, out = [];
     let paid = 0;
     for (let n = s + 7; n - 7 < e; n += 7) { const day = Math.min(n, e), total = round2(perDay * (day - s)); out.push({ day, amount: round2(total - paid) }); paid = total; }
     return out;
   }
   const subFrom = (s, from) => (s.startDate && dayNum(s.startDate) > dayNum(from) ? s.startDate : from);
-  /** Pagos de un coste hasta una fecha: [{ day, amount }]. */
-  const costEvents = (x, start, end, excludeEnd = state.simulator.excludeCutoffDay) => (x.probable ? spread(x, start, end) : occurrences(x, start, end, { excludeEnd }).map((d) => ({ day: dayNum(d), amount: x.amount })));
-  const incomeEvents = (x, start, end, excludeEnd = state.simulator.excludeCutoffDay) => occurrences(x, start, end, { income: true, excludeEnd }).map((d) => ({ day: dayNum(d), amount: x.amount }));
+  /** Cobros previstos de un ingreso. Los atrasados (ya debían haber llegado) cuentan desde hoy. */
+  const incomeEvents = (x, start, end, excl = state.simulator.excludeCutoffDay) => {
+    const s = dayNum(start), t = dayNum(todayISO());
+    return datesOf(x, lastOf(x), end, excl).map((d) => ({ day: Math.max(dayNum(d), s), date: d, amount: x.amount, late: dayNum(d) <= t }));
+  };
+  /** Pagos previstos de un coste. Los ya hechos no salen: se cobran solos al llegar su día. */
+  const costEvents = (x, start, end, excl = state.simulator.excludeCutoffDay) => (x.probable ? spread(x, start, end)
+    : datesOf(x, later(lastOf(x), isoAddDays(start, -1)), end, excl).map((d) => ({ day: dayNum(d), date: d, amount: x.amount })));
+  const nextDate = (x) => datesOf(x, lastOf(x), isoAddDays(todayISO(), 400))[0] || null;
   const sumEvents = (list, fn) => sumBy(list.flatMap(fn));
   const times = (n, word = 'cobro') => `${n} ${word}${n === 1 ? '' : 's'}`;
 
   /** Próximo cargo mensual y todo lo fijo que se paga hasta ese día. */
   function nextCharges() {
-    const t = todayISO(), far = isoAddDays(t, 62), next = (list) => list.map((s) => occurrences(s, t, far)[0]).filter(Boolean).sort((a, b) => dayNum(a) - dayNum(b))[0] || null;
-    const date = next(activeSubs().filter((s) => s.freq !== 'week')) || next(activeSubs());
-    return { date, total: date ? sumEvents(activeSubs(), (s) => costEvents(s, t, date, false)) : 0 };
+    const first = (list) => list.map(nextDate).filter(Boolean).sort((a, b) => dayNum(a) - dayNum(b))[0] || null;
+    const date = first(activeSubs().filter((s) => s.freq !== 'week')) || first(activeSubs());
+    return { date, total: date ? sumEvents(activeSubs(), (s) => costEvents(s, todayISO(), date, false)) : 0 };
+  }
+
+  /** Cobra solos los costes fijos cuyo día ya ha llegado. Devuelve los movimientos creados. */
+  function processDue() {
+    const t = todayISO(), made = [];
+    state.subscriptions.forEach((s) => {
+      if (!s.active || s.planned || s.probable) return;
+      datesOf(s, lastOf(s), t).forEach((d) => {
+        made.push(applyTx({ title: s.title, amount: s.amount, type: 'expense', account: s.account, tag: 'personal', date: d, sourceAction: 'auto', link: { fixed: s.id, prev: lastOf(s) } }));
+        s.lastPaid = d;
+      });
+    });
+    if (made.length) save();
+    return made;
   }
 
   const simStart = () => state.simulator.startDate || todayISO();
@@ -361,36 +397,76 @@
     return out;
   }
 
-  /* ---------------- Metas ----------------
-     Usan el mismo plan que el simulador ("Tu plan"), sin los ingresos extra:
-     lo que hay que ganar de más es justo lo que calculan. */
-  const goalEvent = (g) => ({ id: g.id, day: dayNum(g.date), amount: -goalLeft(g), label: g.title });
-  const goalsUntil = (end) => state.goals.filter((g) => g.active && dayNum(g.date) <= dayNum(end));
+  /* ---------------- Plan ----------------
+     Un único cálculo para Metas y Simulador: los dos parten de buildPlan,
+     así que para el mismo día dan siempre las mismas cifras. */
+  const goalDate = (g) => (g.mode === 'plan' ? state.simulator.cutoffDate : g.date);
+  const goalEvent = (g) => ({ id: g.id, day: dayNum(goalDate(g)), amount: -goalLeft(g), label: g.title, key: 'goal:' + g.id });
+  const goalsUntil = (end) => state.goals.filter((g) => g.active && goalLeft(g) > 0 && dayNum(goalDate(g)) <= dayNum(end));
   const goalHorizon = (date) => (dayNum(date) <= dayNum(state.simulator.cutoffDate) ? state.simulator.cutoffDate : nextBillingDate(date, CUTOFF_DAY));
   const fmtDay = (n) => fmtDate(isoAddDays(todayISO(), n - dayNum(todayISO())), false);
+  const countsExpected = () => state.simulator.incomeMode !== 'have';
 
-  function planInput(end, tweaks = ui.tweaks) {
-    const sim = state.simulator, start = simStart(), s = dayNum(start), e = dayNum(end);
-    const events = [];
-    let opening = 0;
-    if (sim.includeLiquidity) opening += available();
-    if (sim.includePending) opening += sumBy(state.pendingIncome);
-    state.uncertainIncome.forEach((u) => { const c = uncertainSim(u); if (c.on || tweaks.has('unc:' + u.id)) opening += c.amount; });
-    if (sim.includeAllowance) activeIncome().forEach((x) => incomeEvents(x, start, end).forEach((v) => events.push({ ...v, label: x.title })));
-    state.subscriptions.filter((x) => x.active).forEach((x) => {
-      if (tweaks.has('sub:' + x.id)) return;
-      costEvents(x, start, end).forEach((v) => events.push({ day: v.day, amount: -v.amount, label: x.title }));
+  /** mode: 'current' (tu plan) | 'conservative' (sin dudas ni extras) | 'optimistic' (todo lo dudoso, sin probables).
+   *  Lo que tienes y lo previsto se separan en `group` para poder enseñarlos aparte. */
+  function buildPlan(end, { mode = 'current', tweaks = ui.tweaks, goals = true } = {}) {
+    const sim = state.simulator, startISO = simStart(), s = dayNum(startISO), e = dayNum(end), parts = [], events = [];
+    const expected = countsExpected();
+    if (sim.includeLiquidity) parts.push({ key: 'cash', label: 'Dinero disponible', group: 'have', amount: available(), sub: reserved() > 0 ? `${eur(liquidity())} menos ${eur(reserved())} apartados para metas` : `Efectivo ${eur(state.balances.cash)} · Tarjeta ${eur(state.balances.card)}` });
+    if (expected) {
+      if (sim.includePending && state.pendingIncome.length) parts.push({ key: 'pending', label: `Pendiente seguro (${state.pendingIncome.length})`, group: 'expected', amount: sumBy(state.pendingIncome) });
+      state.uncertainIncome.forEach((u) => {
+        const c = uncertainSim(u);
+        const on = mode === 'optimistic' || (mode === 'current' && (c.on || tweaks.has('unc:' + u.id)));
+        if (on) parts.push({ key: 'unc:' + u.id, label: u.title, sub: 'En duda', group: 'expected', amount: c.amount, warn: true });
+      });
+      if (mode !== 'conservative' && sim.extraIncome > 0) parts.push({ key: 'extra', label: 'Ingresos extra (app)', sub: 'Estimación', group: 'expected', amount: round2(sim.extraIncome) });
+      if (sim.includeAllowance) activeIncome().forEach((x) => incomeEvents(x, startISO, end).forEach((v) => events.push({ ...v, label: x.title, key: 'in:' + x.id })));
+    }
+    state.subscriptions.forEach((x) => {
+      if (!x.active || tweaks.has('sub:' + x.id) || (x.probable && mode === 'optimistic')) return;
+      costEvents(x, startISO, end).forEach((v) => events.push({ ...v, amount: -v.amount, label: x.title, key: 'sub:' + x.id }));
     });
     // los gastos puntuales no tienen fecha: se cuentan al final del plazo
-    state.oneOffPlannedExpenses.forEach((o) => { if (o.activeInSim && !tweaks.has('one:' + o.id)) events.push({ day: e, amount: -oneOffSimAmount(o), label: o.title }); });
-    return { start: s, end: e, opening: round2(opening), events };
+    state.oneOffPlannedExpenses.forEach((o) => { if (o.activeInSim && !tweaks.has('one:' + o.id)) events.push({ day: e, amount: -oneOffSimAmount(o), label: o.title, key: 'one:' + o.id }); });
+    if (goals) goalsUntil(end).forEach((g) => events.push(goalEvent(g)));
+    return { start: s, end: e, startISO, endISO: end, valid: e > s, opening: sumBy(parts), parts, events };
   }
-  const withGoals = (input, goals) => ({ ...input, events: [...input.events, ...goals.map(goalEvent)] });
+
+  /** Resultado del plan con lo necesario para pintarlo: saldo final, punto más bajo,
+   *  lo que falta para no bajar de 0, ritmo y líneas de desglose. */
+  function planResult(mode = 'current', end = state.simulator.cutoffDate) {
+    const p = buildPlan(end, { mode });
+    const r = MarioPlan.analyze(p);
+    const lines = new Map();
+    p.events.forEach((v) => {
+      const l = lines.get(v.key) || { label: v.label, key: v.key, amount: 0, n: 0, late: 0, days: [] };
+      l.amount = round2(l.amount + v.amount); l.n++; if (v.late) l.late++; l.days.push(v.day);
+      lines.set(v.key, l);
+    });
+    const subOf = (l) => {
+      const id = l.key.split(':')[1];
+      if (l.key.startsWith('in:')) return `Previsto · ${times(l.n)}${l.late ? ` · ${l.late} sin cobrar aún` : ''}`;
+      if (l.key.startsWith('goal:')) { const g = findById('goals', id); return `Meta · ${fmtDate(goalDate(g), false)}${goalSaved(g) > 0 ? ` · ya aportados ${eur(goalSaved(g))}` : ''}`; }
+      if (l.key.startsWith('one:')) return 'Gasto puntual';
+      const x = findById('subscriptions', id);
+      if (x.probable) return `Probable · unos ${num(-l.amount / x.amount, 1)} ${x.freq === 'week' ? 'semanas' : 'meses'} × ${eur(x.amount)}`;
+      return `${x.planned ? 'Planeado · ' : ''}${times(l.n, 'pago')} × ${eur(x.amount)}${l.n <= 4 ? ' · ' + l.days.map(fmtDay).join(', ') : ''}`;
+    };
+    const all = [...lines.values()].map((l) => ({ ...l, sub: subOf(l) }));
+    const have = sumBy(p.parts.filter((x) => x.group === 'have'));
+    const inLines = [...p.parts, ...all.filter((l) => l.amount > 0)];
+    const outLines = all.filter((l) => l.amount < 0).map((l) => ({ ...l, amount: -l.amount }));
+    return {
+      ...p, ...r, mode, weeks: weeksInfo(p.startISO, end), inLines, outLines,
+      have, expected: round2(sumBy(inLines) - have), totalIn: sumBy(inLines), totalOut: sumBy(outLines)
+    };
+  }
 
   /** Cambios posibles para cubrir lo que falta, con lo que aporta cada uno hasta el corte. */
   function tweakOptions(end) {
     const start = simStart(), out = [];
-    state.uncertainIncome.forEach((u) => { const c = uncertainSim(u); if (!c.on) out.push({ key: 'unc:' + u.id, label: u.title, sub: 'Si al final te llega', gain: c.amount }); });
+    if (countsExpected()) state.uncertainIncome.forEach((u) => { const c = uncertainSim(u); if (!c.on) out.push({ key: 'unc:' + u.id, label: u.title, sub: 'Si al final te llega', gain: c.amount }); });
     state.oneOffPlannedExpenses.forEach((o) => { if (o.activeInSim) out.push({ key: 'one:' + o.id, label: o.title, sub: 'Si no haces este gasto', gain: oneOffSimAmount(o) }); });
     state.subscriptions.filter((x) => x.active).forEach((x) => {
       const ev = costEvents(x, start, end);
@@ -398,52 +474,15 @@
     });
     return out.filter((o) => o.gain > 0);
   }
+  const simulate = (mode) => planResult(mode);
 
-  /** Motor determinista. mode: 'conservative' | 'current' | 'optimistic' */
-  function simulate(mode) {
-    const sim = state.simulator;
-    const start = simStart(), end = sim.cutoffDate;
-    const valid = isValidISO(start) && isValidISO(end) && dayNum(end) >= dayNum(start);
-    const cur = mode === 'current';
-    const w = valid ? weeksInfo(start, end) : { days: 0, exact: 0, full: 0, rest: 0 };
-    const inLines = [], outLines = [];
-
-    if (!cur || sim.includeLiquidity) inLines.push({ label: 'Dinero disponible', sub: reserved() > 0 ? `${eur(liquidity())} menos ${eur(reserved())} apartados para metas` : `Efectivo ${eur(state.balances.cash)} · Tarjeta ${eur(state.balances.card)}`, amount: available() });
-    if ((!cur || sim.includePending) && state.pendingIncome.length) inLines.push({ label: `Pendiente seguro (${state.pendingIncome.length})`, amount: sumBy(state.pendingIncome) });
-    if (valid && (!cur || sim.includeAllowance)) activeIncome().forEach((x) => { const ev = incomeEvents(x, start, end); if (ev.length) inLines.push({ label: x.title, sub: `${times(ev.length)} × ${eur(x.amount)}`, amount: sumBy(ev) }); });
-    if (mode !== 'conservative') {
-      state.uncertainIncome.forEach((u) => {
-        const c = uncertainSim(u);
-        if (mode === 'optimistic' || c.on) inLines.push({ label: u.title, sub: 'En duda', amount: c.amount, warn: true });
-      });
-      if (sim.extraIncome > 0) inLines.push({ label: 'Ingresos extra (app)', sub: 'Estimación', amount: round2(sim.extraIncome) });
-    }
-    if (valid) {
-      state.subscriptions.filter((s) => s.active).forEach((s) => {
-        if (s.probable && mode === 'optimistic') return;   // el optimista confía en no gastarlo
-        const ev = costEvents(s, start, end);
-        if (!ev.length) return;
-        const total = sumBy(ev), n = total / s.amount;
-        const sub = s.probable ? `Probable · unos ${num(n, 1)} ${s.freq === 'week' ? 'semanas' : 'meses'} × ${eur(s.amount)}`
-          : `${s.planned ? 'Planeado · ' : ''}${times(ev.length, 'pago')} × ${eur(s.amount)}${ev.length <= 4 ? ' · ' + ev.map((v) => fmtDay(v.day)).join(', ') : ''}`;
-        outLines.push({ label: s.title, sub, amount: total });
-      });
-    }
-    state.oneOffPlannedExpenses.forEach((o) => { if (o.activeInSim) outLines.push({ label: o.title, sub: 'Gasto puntual', amount: oneOffSimAmount(o) }); });
-    if (valid) goalsUntil(end).forEach((g) => { if (goalLeft(g) > 0) outLines.push({ label: g.title, sub: `Meta · ${fmtDate(g.date, false)}${goalSaved(g) > 0 ? ` · ya aportados ${eur(goalSaved(g))}` : ''}`, amount: goalLeft(g) }); });
-    const totalIn = sumBy(inLines), totalOut = sumBy(outLines);
-    return {
-      mode, start, end, valid, weeks: w, inLines, outLines, totalIn, totalOut,
-      balance: round2(totalIn - totalOut)
-    };
-  }
 
   /* ---------------- Movimientos y deshacer ---------------- */
-  function applyTx({ title, amount, type, account, tag, sourceAction, restore, link }) {
+  function applyTx({ title, amount, type, account, tag, sourceAction, restore, link, date }) {
     amount = round2(Math.abs(amount));
     account = acc(account);
     state.balances[account] = round2(state.balances[account] + (type === 'income' ? 1 : -1) * amount);
-    const tx = { id: uid(), date: todayISO(), title, amount, type, account, tag: tag === 'project' ? 'project' : 'personal', createdAt: new Date().toISOString() };
+    const tx = { id: uid(), date: isValidISO(date) ? date : todayISO(), title, amount, type, account, tag: tag === 'project' ? 'project' : 'personal', createdAt: new Date().toISOString() };
     if (sourceAction) tx.sourceAction = sourceAction;
     if (restore) tx.restore = restore;
     if (link) tx.link = link;
@@ -462,11 +501,17 @@
       const a = state[r.collection];
       a.splice(clamp(r.index ?? a.length, 0, a.length), 0, r.item);
     }
-    if (tx.link) {
+    if (tx.link?.goal) {
       // la meta puede seguir viva o estar guardada dentro de la compra que la cerró
       [...state.goals, ...state.transactions.map((t) => t.restore?.item)].forEach((g) => {
         if (g && g.id === tx.link.goal && g.contribs) g.contribs = g.contribs.filter((x) => x.id !== tx.link.contrib);
       });
+    }
+    // Un cobro anulado vuelve a estar pendiente. Un pago automático anulado no se repite:
+    // se entiende que ese mes no se cobró.
+    if (tx.link?.fixed && tx.sourceAction === 'income-got') {
+      const x = findById('recurringIncome', tx.link.fixed);
+      if (x && isValidISO(tx.link.prev)) x.lastPaid = tx.link.prev;
     }
     save();
   }
@@ -815,8 +860,8 @@
 
   function viewIn() {
     const list = state.recurringIncome, inM = incomeMonthly(), bal = round2(inM - monthlyTotal()), t = todayISO(), cut = state.simulator.cutoffDate;
-    const got = activeIncome().flatMap((x) => incomeEvents(x, t, cut));
-    const next = activeIncome().map((x) => ({ x, d: occurrences(x, t, isoAddDays(t, 62), { income: true })[0] })).filter((x) => x.d).sort((a, b) => dayNum(a.d) - dayNum(b.d))[0];
+    const ev = activeIncome().flatMap((x) => incomeEvents(x, t, cut)), late = ev.filter((v) => v.late);
+    const month = t.slice(0, 7), got = state.transactions.filter((x) => x.sourceAction === 'income-got' && x.date.startsWith(month));
     const left = `
       <section class="hero plain" style="padding-bottom:20px">
         <div class="hero-label">Ingresos fijos al mes</div>
@@ -824,20 +869,42 @@
         <div class="hero-sub">Costes <b>${eur(monthlyTotal())}</b> · Balance <b class="${amtClass(bal)}">${eurSigned(bal)}</b></div>
       </section>
       <div class="tiles">
-        <div class="tile"><small>Hasta ${fmtDate(cut, false)}</small><b class="pos">${eurShort(sumBy(got))}</b><span>${times(got.length)}</span></div>
-        <div class="tile"><small>Próximo</small><b>${next ? fmtDate(next.d, false) : '—'}</b><span>${next ? esc(next.x.title) : 'sin ingresos'}</span></div>
-        <div class="tile"><small>Al año</small><b>${eurShort(sumBy(activeIncome(), (x) => perMonth(x) * 12))}</b><span>aproximado</span></div>
+        <div class="tile"><small>Recibido en ${MONTHS[Number(month.slice(5)) - 1]}</small><b class="pos">${eurShort(sumBy(got))}</b><span>${times(got.length)}</span></div>
+        <div class="tile"><small>Previsto al ${fmtDate(cut, false)}</small><b>${eurShort(sumBy(ev))}</b><span>${times(ev.length)}</span></div>
+        <div class="tile"><small>Sin cobrar</small><b class="${late.length ? 'warn' : ''}">${late.length ? eurShort(sumBy(late)) : '—'}</b><span>${late.length ? 'ya debía llegar' : 'al día'}</span></div>
       </div>`;
+    const status = (x) => {
+      const d = nextDate(x);
+      if (!d) return x.endDate ? `Terminó el ${fmtDate(x.endDate, false)}` : '';
+      return dayNum(d) <= dayNum(t) ? `<em class="warn">Sin cobrar · ${fmtDate(d, false)}</em>` : `Próximo: ${fmtDate(d, false)}`;
+    };
     const right = `<div class="panel"><ul class="list">${list.map((x) => `
         <li class="item ${x.active ? '' : 'off'}">
           <span class="item-ico pos">${I.arrowDown}</span>
-          <div class="item-main tap" data-action="edit-cost" data-kind="income" data-id="${esc(x.id)}"><b>${esc(x.title)}</b><small>${freqText(x)}${x.active ? '' : ' · en pausa'}</small></div>
+          <div class="item-main tap" data-action="edit-cost" data-kind="income" data-id="${esc(x.id)}"><b>${esc(x.title)}</b><small>${freqText(x)}${x.active ? ' · ' + status(x) : ' · en pausa'}</small></div>
           <div class="item-side"><span class="item-amt pos">+${eur(x.amount)}</span>
-            <button class="mini ok" data-action="collect-income" data-id="${esc(x.id)}">${I.check}Cobrar</button></div>
+            ${x.active && nextDate(x) ? `<button class="mini ok" data-action="collect-income" data-id="${esc(x.id)}">${I.check}Cobrado</button>` : ''}</div>
           ${switchEl(`data-action="toggle-fixed" data-kind="income" data-id="${esc(x.id)}" aria-label="Contar ${esc(x.title)}"`, x.active)}
         </li>`).join('') || '<li class="empty"><b>¿Qué cobras siempre?</b>Pon tu paga u otro ingreso, por semana o por mes, y el plan contará todos los cobros.</li>'}</ul>
-        <button class="add-row" data-action="add-cost" data-kind="income">${I.plus}Añadir ingreso fijo</button></div>`;
+        <button class="add-row" data-action="add-cost" data-kind="income">${I.plus}Añadir ingreso fijo</button></div>
+      <p class="sheet-foot">Pulsa <b>Cobrado</b> cuando te llegue: se suma a tu saldo y ese cobro deja de contar como previsto.</p>`;
     return `<div class="split"><div class="col-main">${left}</div><div class="col-side">${right}</div></div>`;
+  }
+
+  /** Marca como recibido el siguiente cobro de un ingreso fijo. */
+  function collectSheet(id) {
+    const x = findById('recurringIncome', id), d = x && nextDate(x);
+    if (!d) return;
+    const lateBy = dayNum(todayISO()) - dayNum(d);
+    openSheet({
+      title: `Cobrar ${x.title}`,
+      body: `<form class="form" data-form="collect" data-id="${esc(id)}" autocomplete="off">
+        <p class="hint">Cobro del <b>${fmtDate(d)}</b>${lateBy > 0 ? `, que ya debía haber llegado` : lateBy < 0 ? `, que llega por adelantado` : ''}. Pon lo que te ha llegado de verdad.</p>
+        <div class="big-amount pos"><input name="amount" type="text" inputmode="decimal" value="${esc(toInputNum(x.amount))}" aria-label="Importe recibido" data-autofocus></div>
+        <div class="field"><span>Entra en</span>${segRadio('account', [['cash', 'Efectivo'], ['card', 'Tarjeta']], x.account, 'sm')}</div>
+        <button class="btn btn-green btn-block" type="submit">${I.check}Cobrado</button>
+      </form>`
+    });
   }
 
   function viewOut() {
@@ -869,7 +936,7 @@
     const row = (s, kind) => `
         <li class="item ${s.active ? '' : 'off'}">
           <span class="item-ico tint" style="--c:${shadeOf(s)}">${initial(s.title)}</span>
-          <div class="item-main tap" data-action="edit-cost" data-kind="${kind}" data-id="${esc(s.id)}"><b>${esc(s.title)}</b><small>${freqText(s)}${s.startDate ? ' · desde ' + fmtDate(s.startDate, false) : ''}${s.active ? '' : ' · en pausa'}</small></div>
+          <div class="item-main tap" data-action="edit-cost" data-kind="${kind}" data-id="${esc(s.id)}"><b>${esc(s.title)}</b><small>${freqText(s)}${s.startDate ? ' · desde ' + fmtDate(s.startDate, false) : ''}${s.endDate ? ' · hasta ' + fmtDate(s.endDate, false) : ''}${s.active ? '' : ' · en pausa'}</small></div>
           <span class="item-amt">${s.isApprox || s.probable ? '~' : ''}${eur(s.amount)}${unit(s)}</span>
           ${toggle(s)}
         </li>`;
@@ -905,10 +972,14 @@
      PLAN: METAS + SIMULADOR
      ========================================================= */
   function viewPlan() {
-    const t = ui.planTab;
+    const t = ui.planTab, m = state.simulator.incomeMode;
     return `<div class="seg plan-tabs">
         <button class="${t === 'goals' ? 'on' : ''}" data-action="plan-tab" data-v="goals">Metas</button>
         <button class="${t === 'sim' ? 'on' : ''}" data-action="plan-tab" data-v="sim">Simulador</button>
+      </div>
+      <div class="seg sm money-mode" role="group" aria-label="Con qué dinero cuentas">
+        <button class="${m === 'have' ? 'on' : ''}" data-action="income-mode" data-v="have">Solo lo que tengo</button>
+        <button class="${m !== 'have' ? 'on' : ''}" data-action="income-mode" data-v="expected">Con lo previsto</button>
       </div>${t === 'goals' ? viewGoals() : viewSim()}`;
   }
 
@@ -923,7 +994,7 @@
   function paceHTML(stages) {
     const s = stages[0], p = MarioPlan.pace(s.perDay);
     const cell = (v, l) => `<div><b>${eur(v)}</b><small>${l}</small></div>`;
-    const later = stages.slice(1).map((x) => `Después, hasta el ${fmtDay(x.to)}, te basta con ${eur(MarioPlan.pace(x.perDay).day)} al día.`).join(' ');
+    const later = stages.slice(1, 2).map((x) => `Después, hasta el ${fmtDay(x.to)}, te basta con ${eur(MarioPlan.pace(x.perDay).day)} al día.`).join(' ');
     return `<div class="pace">${cell(p.day, 'al día')}${cell(p.week, 'a la semana')}${cell(p.month, 'al mes')}</div>
       <p class="pace-note">Ganando esto de más hasta el ${fmtDay(s.to)} (${s.days} día${s.days === 1 ? '' : 's'}) llegas sin bajar de 0 €.${later ? ' ' + later : ''}</p>`;
   }
@@ -931,12 +1002,11 @@
   function goalsResult() {
     const end = state.simulator.cutoffDate;
     if (dayNum(end) <= dayNum(simStart())) return null;
-    const input = planInput(end), goals = goalsUntil(end);
+    const all = planResult('current', end), input = buildPlan(end, { goals: false }), goals = goalsUntil(end);
     return {
-      end, goals, input,
+      end, goals, input, all,
       base: MarioPlan.analyze(input),
-      all: MarioPlan.analyze(withGoals(input, goals)),
-      split: MarioPlan.splitByGoal(input, goals.map((g) => ({ id: g.id, day: dayNum(g.date), amount: goalLeft(g), label: g.title })))
+      split: MarioPlan.splitByGoal(input, goals.map((g) => ({ id: g.id, day: dayNum(goalDate(g)), amount: goalLeft(g), label: g.title })))
     };
   }
 
@@ -944,39 +1014,46 @@
   const goalIcon = (g) => I[GOAL_ICONS[g.icon] ? g.icon : g.kind === 'save' ? 'piggy' : 'bag'];
 
   /** Situación de una meta aunque esté pausada o después del corte:
-   *  lo aportado, lo que ya cubre el plan y lo que falta. */
+   *  lo aportado, lo que ya cubre el plan, lo que falta y los días que quedan. */
   function goalStatus(g) {
-    const end = goalHorizon(g.date), left = goalLeft(g), saved = goalSaved(g);
-    const days = Math.max(1, dayNum(g.date) - dayNum(todayISO()));
-    if (dayNum(end) <= dayNum(simStart())) return { saved, plan: 0, missing: left, days };
-    const goals = [...goalsUntil(end).filter((x) => x.id !== g.id), g].map((x) => ({ id: x.id, day: dayNum(x.date), amount: goalLeft(x), label: x.title }));
-    const s = MarioPlan.splitByGoal(planInput(end), goals).find((x) => x.id === g.id);
-    return { saved, plan: s.covered, missing: s.missing, days };
+    const date = goalDate(g), end = goalHorizon(date), saved = goalSaved(g), left = goalLeft(g);
+    const days = Math.max(1, dayNum(date) - dayNum(todayISO()));
+    if (dayNum(end) <= dayNum(simStart()) || left <= 0) return { saved, plan: 0, missing: left, days, date };
+    const goals = [...goalsUntil(end).filter((x) => x.id !== g.id), g].map((x) => ({ id: x.id, day: dayNum(goalDate(x)), amount: goalLeft(x), label: x.title }));
+    const s = MarioPlan.splitByGoal(buildPlan(end, { goals: false }), goals).find((x) => x.id === g.id);
+    return { saved, plan: s.covered, missing: s.missing, days, date };
   }
   function goalBar(g, s, cls = '') {
     const w = (n) => (g.amount ? clamp((n / g.amount) * 100, 0, 100) : 0);
     return `<span class="bar ${cls}"><i class="saved" style="width:${w(s.saved)}%"></i><i class="plan" style="width:${w(s.plan)}%"></i></span>`;
   }
 
-  function goalsHero(r) {
-    if (!r) return '<section class="hero plain"><div class="hero-label">Elige una fecha de corte futura</div><div class="hero-pad"></div></section>';
-    const short = r.all.missing > 0, cut = fmtDate(r.end, false);
-    const label = short ? `Te faltan para llegar al ${cut}` : r.goals.length ? `Te sobran el ${cut}, con tus metas` : `Puedes gastar hasta el ${cut}`;
-    return `<section class="hero plain goal-hero">
-      <div class="hero-label">${label}</div>
-      <div class="hero-amount ${short ? 'neg' : 'pos-c'}">${moneyHTML(short ? r.all.missing : r.all.margin)}</div>
-      ${short ? paceHTML(r.all.stages) : r.all.margin < r.all.balance ? `<p class="pace-note">Tu día más justo es el ${fmtDay(r.all.lowDay)}.</p>` : ''}
+  /** Cabecera común de Metas y Simulador: mismas cifras, distinto protagonista. */
+  function planHero(r, lead) {
+    if (!r || !r.valid) return '<section class="hero plain"><div class="hero-label">Elige una fecha de corte futura</div><div class="hero-pad"></div></section>';
+    const cut = fmtDate(r.endISO, false), short = r.missing > 0, low = r.margin < r.balance;
+    const split = countsExpected() ? `Tienes <b>${eur(r.have)}</b> · Previsto <b class="pos">+${eur(r.expected)}</b>` : `Solo con lo que tienes: <b>${eur(r.have)}</b>`;
+    const head = lead === 'goals'
+      ? `<div class="hero-label">${short ? `Te faltan para llegar al ${cut}` : `Puedes gastar hasta el ${cut}`}</div>
+        <div class="hero-amount ${short ? 'neg' : 'pos-c'}">${moneyHTML(short ? r.missing : r.margin)}</div>
+        <div class="hero-sub">Saldo el ${cut}: <b class="${amtClass(r.balance)}">${eurSigned(r.balance)}</b></div>`
+      : `<div class="hero-label">Saldo previsto el ${fmtDate(r.endISO)}</div>
+        <div class="hero-amount ${r.balance < 0 ? 'neg' : 'pos-c'}">${moneyHTML(r.balance)}</div>
+        ${short ? `<div class="note-chip neg">Para no bajar de 0 te faltan ${eur(r.missing)}</div>` : `<div class="note-chip pos">No bajas de 0 en todo el plazo</div>`}`;
+    return `<section class="hero plain goal-hero">${head}
+      <div class="hero-sub">${split}</div>
+      ${low ? `<p class="pace-note">Tu día más justo es el ${fmtDay(r.lowDay)}: ${eurSigned(r.margin)}.</p>` : ''}
+      ${short && lead === 'goals' ? paceHTML(r.stages) : ''}
     </section>`;
   }
-
   function goalCard(g) {
     const s = goalStatus(g), left = goalLeft(g);
-    const late = dayNum(g.date) > dayNum(state.simulator.cutoffDate);
+    const late = dayNum(goalDate(g)) > dayNum(state.simulator.cutoffDate);
     const status = left <= 0 ? '<em class="pos">Cubierta</em>' : s.missing > 0 ? `<em class="neg">Faltan ${eurShort(s.missing)}</em>` : '<em class="pos">Te llega con tu plan</em>';
     return `<li class="goal ${g.active ? '' : 'off'}">
       <button class="goal-main" data-action="open-goal" data-id="${esc(g.id)}">
         <span class="goal-top"><span class="item-ico lav">${goalIcon(g)}</span>
-          <span class="goal-name"><b>${esc(g.title)}</b><small>${fmtDate(g.date, false)}${!g.active ? ' · en pausa' : late ? ' · tras el corte' : ''}</small></span>
+          <span class="goal-name"><b>${esc(g.title)}</b><small>${g.mode === 'plan' ? 'Fin del plan · ' : ''}${fmtDate(goalDate(g), false)}${!g.active ? ' · en pausa' : late ? ' · tras el corte' : left > 0 ? ` · ${times(s.days, 'día')}` : ''}</small></span>
           <span class="goal-price"><b>${eurShort(g.amount)}</b>${status}</span></span>
         ${goalBar(g, s)}
       </button>
@@ -987,14 +1064,15 @@
 
   function viewGoals() {
     const r = goalsResult(), sim = state.simulator, saved = reserved();
-    const counting = [
+    const counting = !countsExpected() ? [sim.includeLiquidity && 'dinero disponible'] : [
       sim.includeLiquidity && 'dinero disponible',
+      sim.extraIncome > 0 && 'ingresos extra',
       sim.includePending && 'pendiente',
       sim.includeAllowance && activeIncome().length > 0 && 'ingresos fijos',
       state.uncertainIncome.some((u) => uncertainSim(u).on) && 'algo en duda'
     ].filter(Boolean);
     const trial = r ? tweakOptions(r.end).filter((o) => ui.tweaks.has(o.key)) : [];
-    const left = `${goalsHero(r)}
+    const left = `${planHero(r && r.all, 'goals')}
       ${trial.length ? `<div class="trial"><span>Probando ${trial.length} cambio${trial.length === 1 ? '' : 's'}: +${eurShort(sumBy(trial, (o) => o.gain))}</span><button class="link" data-action="tweaks-clear">Quitar</button></div>` : ''}
       <div class="label-row first"><h4>Llegar hasta el</h4></div>
       ${cutoffPicker()}`;
@@ -1019,13 +1097,7 @@
     const got = r.valid ? activeIncome().flatMap((x) => incomeEvents(x, simStart(), sim.cutoffDate)) : [];
 
     const left = `
-      <section class="hero plain" style="padding-bottom:20px">
-        <div class="hero-label">Saldo previsto el ${fmtDate(sim.cutoffDate)}</div>
-        <div class="hero-amount ${r.balance < 0 ? 'neg' : 'pos-c'}">${moneyHTML(r.balance)}</div>
-        <div class="hero-sub">Entra <b>${eur(r.totalIn)}</b> · Sale <b>${eur(r.totalOut)}</b></div>
-        ${!r.valid ? '<div class="note-chip neg">La fecha de corte es anterior a hoy</div>'
-          : r.balance < 0 ? `<div class="note-chip neg">Te faltan ${eur(-r.balance)}</div>` : `<div class="note-chip pos">Te sobran ${eur(r.balance)}</div>`}
-      </section>
+      ${planHero(r, 'sim')}
       <div class="scen" role="tablist">
         ${[['conservative', 'Conservador'], ['current', 'Tu plan'], ['optimistic', 'Optimista']].map(([m, l]) => `
           <button class="${sim.view === m ? 'on' : ''}" data-action="sim-view" data-v="${m}"><small>${l}</small><b class="${amtClass(res[m].balance)}">${eurSigned(res[m].balance).replace(',00', '')}</b></button>`).join('')}
@@ -1041,7 +1113,7 @@
       ${cutoffPicker()}
 
       <div class="label-row"><h4>Qué entra en tu plan</h4>${state.oneOffPlannedExpenses.length || state.uncertainIncome.length ? '<button class="link" data-action="sim-adjust">Ajustar importes</button>' : ''}</div>
-      <div class="tgrid">
+      <div class="tgrid ${countsExpected() ? '' : 'have-only'}">
         ${chip(sim.includeLiquidity, 'data-action="sim-toggle" data-k="includeLiquidity"', 'Dinero disponible', eurShort(available()))}
         ${chip(sim.includePending, 'data-action="sim-toggle" data-k="includePending"', 'Pendiente', eurShort(sumBy(state.pendingIncome)))}
         ${activeIncome().length ? chip(sim.includeAllowance, 'data-action="sim-toggle" data-k="includeAllowance"', `Ingresos fijos · ${got.length}`, eurShort(sumBy(got))) : chip(false, 'data-action="add-cost" data-kind="income"', 'Ingresos fijos', 'Añadir')}
@@ -1060,7 +1132,7 @@
 
       ${state.goals.length ? `<div class="label-row"><h4>Metas</h4></div>
       <div class="tgrid">
-        ${state.goals.map((g) => chip(g.active, `data-action="goal-toggle" data-id="${esc(g.id)}"`, `${esc(g.title)} · ${fmtDate(g.date, false)}`, dayNum(g.date) <= dayNum(sim.cutoffDate) ? '−' + eurShort(goalLeft(g)) : 'tras el corte', 'neg')).join('')}
+        ${state.goals.map((g) => chip(g.active, `data-action="goal-toggle" data-id="${esc(g.id)}"`, `${esc(g.title)} · ${fmtDate(goalDate(g), false)}`, dayNum(goalDate(g)) <= dayNum(sim.cutoffDate) ? '−' + eurShort(goalLeft(g)) : 'tras el corte', 'neg')).join('')}
       </div>` : ''}
 
       <div class="label-row"><h4>Gastos puntuales</h4></div>
@@ -1236,7 +1308,7 @@
   function costSheet(kind = 'sub', id = null, keep = {}) {
     const cfg = COST_KINDS[kind], income = kind === 'income', planned = kind === 'planned', repeats = kind !== 'oneoff', dated = repeats && kind !== 'probable';
     const it = id ? findById(costColl(kind), id) : null;
-    const v = { title: '', amount: '', freq: income ? 'week' : 'month', weekday: 0, billingDay: 20, startDate: isoAddDays(todayISO(), 30), isApprox: false, active: true, activeInSim: true, account: 'cash', ...(it || {}), ...keep };
+    const v = { title: '', amount: '', freq: income ? 'week' : 'month', weekday: 0, billingDay: 20, startDate: isoAddDays(todayISO(), 30), isApprox: false, active: true, activeInSim: true, account: income ? 'cash' : 'card', endDate: '', ...(it || {}), ...keep };
     if (!v.startDate) v.startDate = isoAddDays(todayISO(), 30);
     if (planned && !it && !keep.billingDay) v.billingDay = parseISO(v.startDate).d;
     // fijo y probable se pueden intercambiar al editar; el resto, solo al crear
@@ -1252,6 +1324,8 @@
         ${planned ? `<label class="field"><span>Empezaría más o menos el</span><input class="input" type="date" name="startDate" value="${esc(v.startDate)}" required></label>` : ''}
         ${dated ? `<div class="field" id="c-month"><span>Día del mes</span><div class="stepper"><button type="button" class="icon-btn sm" data-day="-1" aria-label="Día anterior">${I.minus}</button><span class="val" id="c-day">${v.billingDay}</span><button type="button" class="icon-btn sm" data-day="1" aria-label="Día siguiente">${I.plus}</button></div><input type="hidden" name="billingDay" value="${v.billingDay}"></div>
           <div class="field" id="c-week"><span>Día de la semana (opcional)</span><div class="seg sm days">${['–', 'L', 'M', 'X', 'J', 'V', 'S', 'D'].map((l, i) => `<label title="${i ? WEEKDAYS[i] : 'Sin día fijo'}"><input type="radio" name="weekday" value="${i}" aria-label="${i ? WEEKDAYS[i] : 'Sin día fijo'}" ${v.weekday === i ? 'checked' : ''}>${l}</label>`).join('')}</div></div>` : ''}
+        ${dated ? `<label class="field"><span>Termina el (opcional)</span><input class="input" type="date" name="endDate" value="${esc(v.endDate)}"></label>` : ''}
+        ${dated && !income ? `<div class="field"><span>Se paga con</span>${segRadio('account', [['card', 'Tarjeta'], ['cash', 'Efectivo']], v.account, 'sm')}</div>` : ''}
         ${income ? `<div class="field"><span>Entra en</span>${segRadio('account', [['cash', 'Efectivo'], ['card', 'Tarjeta']], v.account, 'sm')}</div>` : ''}
         ${repeats ? '<div class="preview"><p class="pace-note" id="c-out"></p></div>' : ''}
         ${income || kind === 'probable' ? '' : `<div class="opt-row"><span>Importe aproximado</span>${switchEl('name="isApprox" aria-label="Importe aproximado"', v.isApprox, 'lav')}</div>`}
@@ -1264,13 +1338,13 @@
       </form>`,
       onMount: (s) => {
         const f = s.querySelector('form'), $ = (q) => s.querySelector(q), cut = state.simulator.cutoffDate;
-        const read = () => ({ title: f.title.value, amount: parseAmount(f.amount.value) || 0, ...(repeats ? { freq: f.freq.value } : {}), ...(dated ? { billingDay: Number(f.billingDay.value), weekday: Number(f.weekday.value) } : {}), ...(planned ? { startDate: f.startDate.value } : {}) });
+        const read = () => ({ title: f.title.value, amount: parseAmount(f.amount.value) || 0, ...(repeats ? { freq: f.freq.value } : {}), ...(dated ? { billingDay: Number(f.billingDay.value), weekday: Number(f.weekday.value) } : {}), ...(planned ? { startDate: f.startDate.value } : {}), ...(dated ? { endDate: f.endDate.value } : {}) });
         const sync = () => {
           if (!repeats) return;
           const x = { ...v, ...read(), probable: kind === 'probable', startDate: planned ? f.startDate.value : it ? it.startDate : '' };
           if (dated) { $('#c-month').hidden = x.freq === 'week'; $('#c-week').hidden = x.freq !== 'week'; }
           const ev = income ? incomeEvents(x, todayISO(), cut) : costEvents(x, todayISO(), cut);
-          $('#c-out').innerHTML = `Hasta el ${fmtDate(cut, false)}: <b>${eur(sumBy(ev))}</b>${kind === 'probable' ? '' : ` en ${times(ev.length, income ? 'cobro' : 'pago')}`}${x.freq === 'week' ? `<br>Son unos ${eur(perMonth(x))} al mes` : ''}`;
+          $('#c-out').innerHTML = `Hasta el ${fmtDate(cut, false)}: <b>${eur(sumBy(ev))}</b>${kind === 'probable' ? '' : ` en ${times(ev.length, income ? 'cobro' : 'pago')}`}${x.endDate ? `<br>El último, el ${ev.length ? fmtDate(ev.at(-1).date, false) : '—'}: el ${fmtDate(x.endDate, false)} ya no se paga` : ''}${x.freq === 'week' ? `<br>Son unos ${eur(perMonth(x))} al mes` : ''}`;
         };
         s.querySelectorAll('[data-switch-kind]').forEach((b) => b.addEventListener('click', () => {
           if (b.dataset.switchKind !== kind) { const r = read(); costSheet(b.dataset.switchKind, id, { title: r.title, amount: r.amount || '', ...(r.freq ? { freq: r.freq } : {}) }); }
@@ -1300,7 +1374,7 @@
       ${goalBar(g, s, 'big')}
       <div class="legend"><span><i class="saved"></i>Aportado<b>${eurShort(s.saved)}</b></span><span><i class="plan"></i>Cubre tu plan<b>${eurShort(s.plan)}</b></span><span><i></i>Falta<b>${eurShort(s.missing)}</b></span></div>
       ${s.missing > 0 ? `<div class="preview">
-        <p class="pv-title">Para tenerlo el ${fmtDate(g.date, false)}</p>
+        <p class="pv-title">${g.mode === 'plan' ? 'Repartido hasta el fin del plan, el' : 'Para tenerlo el'} ${fmtDate(s.date, false)} · ${times(s.days, 'día')}</p>
         <div class="pace">${cell(pace.day, 'al día')}${cell(pace.week, 'a la semana')}${cell(pace.month, 'al mes')}</div>
         <label class="what-if"><span>Si aporto <b id="wi-val"></b> a la semana</span><input type="range" class="range" min="1" max="${max}" step="1" value="${def}" data-whatif="${esc(g.id)}" aria-label="Aportación semanal"></label>
         <p class="pace-note" id="wi-out"></p>
@@ -1324,7 +1398,7 @@
     const g = findById('goals', r.dataset.whatif);
     if (!g) return;
     const week = parseFloat(r.value), days = Math.ceil((goalStatus(g).missing / week) * 7 - 1e-9);
-    const done = isoAddDays(todayISO(), days), diff = dayNum(g.date) - dayNum(done);
+    const done = isoAddDays(todayISO(), days), diff = dayNum(goalDate(g)) - dayNum(done);
     document.getElementById('wi-val').textContent = eurShort(week);
     const out = document.getElementById('wi-out');
     const n = Math.abs(diff), d = `${n} día${n === 1 ? '' : 's'}`;
@@ -1397,7 +1471,7 @@
     openSheet({
       title: locked ? t.title : 'Editar movimiento',
       body: locked ? `<div class="form"><div class="preview"><div class="pv-head ${t.type === 'income' ? 'pos' : 'neg'}">${t.type === 'income' ? '+' : '−'}${eur(t.amount)}</div><p class="pace-note">${fmtDate(t.date)} · ${ACCOUNTS[t.account]}</p></div>
-          <p class="hint">Si lo anulas, ${t.link && t.restore ? 'sale de la meta y el cobro vuelve a su lista' : t.link ? 'sale de tu saldo y de la meta' : 'todo vuelve a como estaba antes'}.</p>${del}</div>`
+          <p class="hint">Si lo anulas, ${t.link?.fixed ? (t.sourceAction === 'auto' ? 'se te devuelve y ese pago no se volverá a cobrar' : 'ese cobro vuelve a contar como pendiente') : t.link && t.restore ? 'sale de la meta y el cobro vuelve a su lista' : t.link ? 'sale de tu saldo y de la meta' : 'todo vuelve a como estaba antes'}.</p>${del}</div>`
         : `<form class="form" data-form="tx" data-id="${esc(id)}" autocomplete="off">
           ${segRadio('type', [['expense', 'Gasto'], ['income', 'Ingreso']], t.type, 'sm')}
           <div class="big-amount"><input name="amount" type="text" inputmode="decimal" value="${esc(toInputNum(t.amount))}" aria-label="Importe"></div>
@@ -1409,42 +1483,52 @@
   }
 
   /** Lo que supondría una meta, calculado mientras se escribe. */
-  function goalPreview(amount, date, g) {
-    if (!(amount > 0) || !isValidISO(date)) return '<p class="pace-note">Pon precio y fecha para ver si te llega.</p>';
-    const s = goalStatus({ id: g?.id || 'nueva', title: '', amount, date, contribs: g?.contribs || [] });
+  function goalPreview(amount, date, mode, g) {
+    if (!(amount > 0) || !isValidISO(date)) return '<p class="pace-note">Pon el precio para ver si te llega.</p>';
+    const s = goalStatus({ id: g?.id || 'nueva', title: '', amount, date, mode, contribs: g?.contribs || [] });
     if (!s.missing) return `<div class="pv-head pos">Te llega con tu plan</div>`;
     const p = MarioPlan.pace(s.missing / s.days), cell = (v, l) => `<div><b>${eur(v)}</b><small>${l}</small></div>`;
     return `<div class="pv-head neg">Te faltan ${eur(s.missing)}</div><div class="pace">${cell(p.day, 'al día')}${cell(p.week, 'a la semana')}${cell(p.month, 'al mes')}</div>
-      ${s.plan > 0 ? `<p class="pace-note">Tu plan ya cubre ${eur(s.plan)}.</p>` : ''}`;
+      <p class="pace-note">Repartido en ${times(s.days, 'día')}${s.plan > 0 ? `. Tu plan ya cubre ${eur(s.plan)}` : ''}.</p>`;
   }
 
   function goalSheet(id = null) {
-    const g = id ? findById('goals', id) : null;
-    const eve = isoAddDays(state.simulator.cutoffDate, -1);
-    const date = g ? g.date : dayNum(eve) > dayNum(todayISO()) ? eve : isoAddDays(todayISO(), 30);
+    const g = id ? findById('goals', id) : null, t = todayISO(), cut = state.simulator.cutoffDate;
+    const mode = g ? g.mode : 'days';
+    const days = g && g.mode === 'days' ? Math.max(1, dayNum(g.date) - dayNum(t)) : 30;
+    const toCut = Math.max(1, dayNum(cut) - dayNum(t));
     openSheet({
       title: g ? 'Editar meta' : 'Nueva meta',
       body: `<form class="form" data-form="goal" data-id="${esc(id || '')}" autocomplete="off">
         <div class="icon-pick" role="radiogroup" aria-label="Tipo de meta">${Object.entries(GOAL_ICONS).map(([k, l]) => `<label title="${l}"><input type="radio" name="icon" value="${k}" aria-label="${l}" ${k === (g ? (GOAL_ICONS[g.icon] ? g.icon : g.kind === 'save' ? 'piggy' : 'bag') : 'bag') ? 'checked' : ''}>${I[k]}</label>`).join('')}</div>
         <div class="big-amount"><input name="amount" type="text" inputmode="decimal" placeholder="0" value="${esc(toInputNum(g ? g.amount : ''))}" aria-label="Importe" data-autofocus></div>
-        <div class="form-row">
-          <label class="field"><span id="g-name">Qué es</span><input class="input" name="title" maxlength="80" required value="${esc(g?.title || '')}"></label>
-          <label class="field"><span>Para cuándo</span><input class="input" type="date" name="date" required value="${esc(date)}"></label>
-        </div>
+        <label class="field"><span id="g-name">Qué es</span><input class="input" name="title" maxlength="80" required value="${esc(g?.title || '')}"></label>
+        <div class="field"><span>¿Para cuándo?</span>${segRadio('mode', [['days', 'En unos días'], ['plan', `Fin del plan (${fmtDate(cut, false)})`]], mode, 'sm')}</div>
+        <div class="field" id="g-days"><span>En cuántos días</span>
+          <div class="stepper"><button type="button" class="icon-btn sm" data-days="-1" aria-label="Un día menos">${I.minus}</button><input class="val days-in" name="days" type="text" inputmode="numeric" value="${days}" aria-label="Días"><button type="button" class="icon-btn sm" data-days="1" aria-label="Un día más">${I.plus}</button></div>
+          <div class="quick">${[7, 15, 30, 60].map((n) => `<button type="button" data-setdays="${n}">${n} días</button>`).join('')}</div>
+          <p class="hint" id="g-when"></p></div>
+        <p class="hint" id="g-plan">Se reparte entre los ${toCut} días que quedan hasta el ${fmtDate(cut, false)}.</p>
         <div class="preview" id="g-preview" aria-live="polite"></div>
         ${g ? `<div class="opt-row"><span>Contar en el plan</span>${switchEl('name="active"', g.active)}</div>` : ''}
         <button class="btn btn-primary btn-block" type="submit">${g ? 'Guardar' : 'Añadir meta'}</button>
         ${g ? `<button type="button" class="btn btn-danger btn-sm" data-action="delete-goal" data-id="${esc(id)}">${I.trash}Eliminar meta</button>` : ''}
       </form>`,
       onMount: (s) => {
-        const f = s.querySelector('form');
+        const f = s.querySelector('form'), $ = (q) => s.querySelector(q);
         const sync = () => {
-          const icon = f.icon.value;
+          const icon = f.icon.value, m = f.mode.value, n = clamp(parseInt(f.days.value, 10) || 1, 1, 3650);
+          const date = m === 'plan' ? cut : isoAddDays(t, n);
           f.title.placeholder = 'Ej. ' + (icon === 'bag' ? 'Auriculares' : icon === 'piggy' ? 'Colchón' : GOAL_ICONS[icon]);
-          s.querySelector('#g-name').textContent = icon === 'piggy' ? 'Para qué ahorras' : 'Qué es';
-          s.querySelector('#g-preview').innerHTML = goalPreview(parseAmount(f.amount.value), f.date.value, g);
+          $('#g-name').textContent = icon === 'piggy' ? 'Para qué ahorras' : 'Qué es';
+          $('#g-days').hidden = m !== 'days'; $('#g-plan').hidden = m !== 'plan';
+          $('#g-when').textContent = `El ${fmtDate(date)}${dayNum(date) > dayNum(cut) ? ': después de tu fecha de corte, que se ampliará' : ''}.`;
+          $('#g-preview').innerHTML = goalPreview(parseAmount(f.amount.value), date, m, g);
         };
-        f.addEventListener('input', sync);
+        const put = (n) => { f.days.value = clamp(n, 1, 3650); sync(); };
+        s.querySelectorAll('[data-days]').forEach((b) => b.addEventListener('click', () => put((parseInt(f.days.value, 10) || 0) + Number(b.dataset.days))));
+        s.querySelectorAll('[data-setdays]').forEach((b) => b.addEventListener('click', () => put(Number(b.dataset.setdays))));
+        f.addEventListener('input', sync); f.addEventListener('change', sync);
         sync();
       }
     });
@@ -1487,7 +1571,7 @@
         ${row('Pendiente', eurShort(sumBy(state.pendingIncome)), 'data-action="sim-toggle" data-k="includePending"', sim.includePending)}
         ${row('Ingresos fijos', `${times(got.length)} · ${eurShort(sumBy(got))}`, 'data-action="sim-toggle" data-k="includeAllowance"', sim.includeAllowance)}
         ${state.uncertainIncome.map((u) => { const c = uncertainSim(u); return row(esc(u.title), `${eurShort(c.amount)} en duda`, `data-action="sim-unc" data-id="${esc(u.id)}"`, c.on); }).join('')}
-        <p class="sheet-foot">Es lo mismo que «Tu plan» en el Simulador, sin los ingresos extra de la app.</p>
+        <p class="sheet-foot">Es lo mismo que «Tu plan» en el Simulador.</p>
         <button class="btn btn-primary btn-block" data-sheet-close style="margin-top:12px">Listo</button>`
     });
   }
@@ -1547,11 +1631,12 @@
     const li = (l, sign) => `<li><span>${esc(l.label)}${l.sub ? `<small>${esc(l.sub)}</small>` : ''}</span><span class="${sign === '+' ? (l.warn ? 'warn' : 'pos') : 'neg'}">${sign === '+' ? '+' : '−'}${eur(l.amount)}</span></li>`;
     openSheet({
       title: `Desglose · ${names[r.mode]}`,
-      body: `<p>${fmtDate(r.start)} → ${fmtDate(r.end)} · ${r.weeks.days} días · ${r.weeks.full} semanas</p>
+      body: `<p>${fmtDate(r.startISO)} → ${fmtDate(r.endISO)} · ${r.weeks.days} días${countsExpected() ? '' : ' · solo con lo que tienes'}</p>
         <ul class="lines">
           <li class="group">Entra</li>${r.inLines.map((l) => li(l, '+')).join('') || '<li><span class="muted">Nada</span><span></span></li>'}
           <li class="group">Sale</li>${r.outLines.map((l) => li(l, '-')).join('') || '<li><span class="muted">Nada</span><span></span></li>'}
           <li class="total"><span>Saldo final</span><span class="${amtClass(r.balance)}">${eurSigned(r.balance)}</span></li>
+          <li><span>Día más justo<small>${fmtDay(r.lowDay)}</small></span><span class="${amtClass(r.margin)}">${eurSigned(r.margin)}</span></li>
         </ul>`
     });
   }
@@ -1694,13 +1779,8 @@
         break;
       case 'fix-tab': ui.fixTab = el.dataset.v; render(); break;
       case 'go-income': closeSheet(); ui.fixTab = 'in'; setView('costes'); break;
-      case 'collect-income': {
-        const x = findById('recurringIncome', id);
-        if (!x) return;
-        applyTx({ title: x.title, amount: x.amount, type: 'income', account: x.account, tag: 'personal', sourceAction: 'fixed-income' });
-        render(); toast(`<b>+${eur(x.amount)}</b> en ${ACCOUNTS[x.account].toLowerCase()}`, 'pos', { undo: true });
-        break;
-      }
+      case 'collect-income': collectSheet(id); break;
+      case 'income-mode': state.simulator.incomeMode = el.dataset.v; save(); render(); break;
       case 'cost-tab': ui.costTab = el.dataset.v; render(); break;
       case 'plan-tab': ui.planTab = el.dataset.v; render(); break;
       case 'edit-goal': goalSheet(id || null); break;
@@ -1789,7 +1869,15 @@
         break;
       }
 
-      case 'toggle-fixed': { const s = findById(costColl(el.dataset.kind), id); if (s) { s.active = el.checked; save(); render(); } break; }
+      case 'toggle-fixed': {
+        const s = findById(costColl(el.dataset.kind), id);
+        if (!s) return;
+        s.active = el.checked;
+        // al reactivar, no se cobra ni se da por pendiente lo que pasó mientras estaba en pausa
+        if (s.active && s.lastPaid && dayNum(s.lastPaid) < dayNum(todayISO())) s.lastPaid = todayISO();
+        save(); render();
+        break;
+      }
       case 'add-cost': costSheet(el.dataset.kind); break;
       case 'edit-cost': costSheet(el.dataset.kind, id); break;
       case 'confirm-sub': {
@@ -1799,6 +1887,7 @@
         ui.fixTab = 'out';
         // Si la fecha ya pasó, deja de importar; si es futura, se cobra a partir de ella
         if (s.startDate && dayNum(s.startDate) <= dayNum(todayISO())) s.startDate = '';
+        s.lastPaid = todayISO();
         ui.costTab = 'subs';
         save(); closeSheet(); render();
         toast(`<b>${esc(s.title)}</b> ya cuenta en tus costes fijos`, 'pos');
@@ -1909,7 +1998,8 @@
           if (type === 'income' && get('repeat')) {
             const t = todayISO(), fixed = { title, amount, account, freq: get('repeat'), weekday: weekdayOf(dayNum(t)), billingDay: parseISO(t).d, active: true };
             const same = state.recurringIncome.find((x) => x.title.toLowerCase() === title.toLowerCase());
-            if (same) Object.assign(same, fixed); else state.recurringIncome.push({ id: uid(), startDate: '', ...fixed });
+            if (same) Object.assign(same, fixed); else state.recurringIncome.push({ id: uid(), startDate: '', endDate: '', ...fixed });
+            (same || state.recurringIncome.at(-1)).lastPaid = t;   // el de hoy ya está cobrado
             state.simulator.includeAllowance = true;
           }
           if (goal) incomeToGoal(goal, { title, amount, account, tag, sourceAction });
@@ -1947,14 +2037,27 @@
           if (income) data.account = acc(get('account'));
           else Object.assign(data, { probable: kind === 'probable', planned: kind === 'planned', isApprox: kind === 'probable' || fd.get('isApprox') === 'on' });
           if (kind === 'planned') data.startDate = get('startDate');
+          if (kind !== 'probable') data.endDate = isValidISO(get('endDate')) ? get('endDate') : '';
+          if (!income) data.account = acc(get('account'));
         }
         const existing = form.dataset.id ? findById(coll, form.dataset.id) : null;
         if (existing) { Object.assign(existing, data); delete state.simulator.oneOffAmounts[existing.id]; }
-        else state[coll].push({ id: uid(), ...(kind === 'oneoff' ? {} : { active: true, startDate: '', billingDay: 20, weekday: 0 }), ...data });
+        else state[coll].push({ id: uid(), ...(kind === 'oneoff' ? {} : { active: true, startDate: '', billingDay: 20, weekday: 0, lastPaid: todayISO() }), ...data });
         if (income) { ui.fixTab = 'in'; state.simulator.includeAllowance = true; }
         else { ui.fixTab = 'out'; ui.costTab = kind === 'planned' || kind === 'oneoff' ? 'future' : kind === 'probable' ? 'probable' : 'subs'; }
         save(); closeSheet(); render();
         toast(existing ? 'Guardado' : `<b>${esc(title)}</b> añadido`, 'pos');
+        break;
+      }
+      case 'collect': {
+        const x = findById('recurringIncome', form.dataset.id), date = x && nextDate(x);
+        if (!date) return closeSheet();
+        const amount = parseAmount(get('amount'));
+        if (!(amount > 0)) return bad('amount', 'Pon lo que te ha llegado');
+        applyTx({ title: x.title, amount, type: 'income', account: get('account'), tag: 'personal', sourceAction: 'income-got', link: { fixed: x.id, prev: lastOf(x) } });
+        x.lastPaid = date;
+        save(); closeSheet(); render();
+        toast(`<b>+${eur(amount)}</b> cobrado${amount !== x.amount ? ` (previsto ${eur(x.amount)})` : ''}`, 'pos', { undo: true });
         break;
       }
       case 'contribute': {
@@ -2003,12 +2106,12 @@
         break;
       }
       case 'goal': {
-        const amount = parseAmount(get('amount')), title = get('title'), date = get('date');
+        const amount = parseAmount(get('amount')), title = get('title'), mode = get('mode') === 'plan' ? 'plan' : 'days';
+        const date = mode === 'plan' ? state.simulator.cutoffDate : isoAddDays(todayISO(), clamp(parseInt(get('days'), 10) || 1, 1, 3650));
         if (!(amount > 0)) return bad('amount', 'Pon un importe');
         if (!title) return bad('title', 'Escribe qué es');
-        if (!isValidISO(date)) return bad('date', 'Pon una fecha');
         const g = form.dataset.id ? findById('goals', form.dataset.id) : null;
-        const data = { title, amount, date, icon: get('icon'), kind: get('icon') === 'piggy' ? 'save' : 'buy' };
+        const data = { title, amount, date, mode, icon: get('icon'), kind: get('icon') === 'piggy' ? 'save' : 'buy' };
         if (g) Object.assign(g, data, { active: fd.get('active') === 'on' }); else state.goals.push({ id: uid(), active: true, contribs: [], ...data });
         // si la fecha cae después del corte, se amplía el plazo para que la meta cuente
         const end = goalHorizon(date), moved = end !== state.simulator.cutoffDate;
@@ -2144,7 +2247,10 @@
     });
     let lastDay = todayISO();
     document.addEventListener('visibilitychange', () => {
-      if (document.visibilityState === 'visible' && todayISO() !== lastDay) { lastDay = todayISO(); render(); }
+      if (document.visibilityState !== 'visible') return;
+      const charged = processDue();
+      if (charged.length || todayISO() !== lastDay) { lastDay = todayISO(); render(); }
+      chargedToast(charged);
     });
   }
 
@@ -2165,7 +2271,14 @@
     ui.view = resolveView(id);
     bind();
     setupPWA();
+    const charged = processDue();
     render(true);
+    chargedToast(charged);
+  }
+  function chargedToast(list) {
+    if (!list.length) return;
+    const names = [...new Set(list.map((t) => t.title))];
+    toast(`Pagos automáticos: <b>−${eur(sumBy(list))}</b> · ${esc(names.slice(0, 2).join(', '))}${names.length > 2 ? '…' : ''}`, 'neg', { duration: 6000 });
   }
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
   else init();
