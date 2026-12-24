@@ -44,5 +44,14 @@
   /** Cuánto hay que ganar al día para reunir una cantidad. */
   const perDay = (amount, days) => ceilCents(amount / Math.max(1, days));
 
-  return { analyze, perDay };
+  /** Reparte una cantidad en cuotas iguales, una por día de la lista. La última ajusta los céntimos,
+   *  así la suma es siempre exacta. */
+  function instalments(amount, days) {
+    const each = ceilCents(amount / days.length), out = [];
+    let left = r2(amount);
+    days.forEach((day) => { const v = Math.min(each, left); if (v > 0) out.push({ day, amount: r2(v) }); left = r2(left - v); });
+    return out;
+  }
+
+  return { analyze, perDay, instalments };
 });

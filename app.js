@@ -9,7 +9,7 @@
   const ACCOUNTS = { cash: 'Efectivo', card: 'Tarjeta' };
   const TAGS = { personal: 'Personal', project: 'Proyecto' };
   const MONTHS = ['ene', 'feb', 'mar', 'abr', 'may', 'jun', 'jul', 'ago', 'sep', 'oct', 'nov', 'dic'];
-  const APP_VERSION = '14 · 24 dic 2026';
+  const APP_VERSION = '15 · 24 dic 2026';
   const CUTOFF_DAY = 20; // las cuotas se cobran los días 20: son los cortes naturales
 
   /* ---------------- Iconos ---------------- */
@@ -213,12 +213,13 @@
         id: String(x.id || uid()), title: String(x.title || 'Sin título'), amount: round2(x.amount),
         isApprox: !!x.isApprox, activeInSim: x.activeInSim !== false
       })),
-      // metas: compras o ahorros que se restan enteros del plan ({ kind: 'buy' | 'save' })
+      // metas: se restan enteras del plan; date = para cuándo ('' = fin del plan) ({ kind: 'buy' | 'save' })
       goals: arr(raw.goals).filter((x) => x && isNum(x.amount)).map((x) => ({
         id: String(x.id || uid()), title: String(x.title || 'Sin título'), amount: round2(Math.abs(x.amount)),
         kind: x.kind === 'save' ? 'save' : 'buy', active: x.active !== false,
         icon: String(x.icon || ''),
-        // aportaciones de versiones anteriores: solo se conservan, ya no cambian ninguna cifra
+        date: x.mode !== 'plan' && isValidISO(x.date) ? x.date : '',
+        // aportaciones (negativas = dinero sacado)
         contribs: arr(x.contribs).filter((k) => k && isNum(k.amount)).map((k) => ({ id: String(k.id || uid()), date: isValidISO(k.date) ? k.date : todayISO(), amount: round2(k.amount), label: String(k.label || 'Aportación') }))
       })),
       transactions: arr(raw.transactions).filter((x) => x && isNum(x.amount)).map((x) => ({
@@ -279,6 +280,7 @@
     fixTab: 'out',
     toolsTab: 'notes',
     planTab: 'goals',
+    goalStep: 'week',
     lastTotal: null,
     calc: { splitTotal: '', splitPeople: 2, price: 4.99, users: 50, commission: 15 }
   };
@@ -286,6 +288,15 @@
 
   /* ---------------- Derivados ---------------- */
   const liquidity = () => round2(state.balances.cash + state.balances.card);
+  /* ---------------- Aportaciones a metas ----------------
+     Lo aportado sigue en tu saldo, solo que apartado. Por eso no cambia lo que te quedará:
+     el plan resta siempre el precio entero de la meta. */
+  const goalSaved = (g) => clamp(sumBy(g.contribs), 0, g.amount);
+  const goalLeft = (g) => round2(g.amount - goalSaved(g));
+  const reserved = () => sumBy(state.goals, goalSaved);
+  const available = () => round2(liquidity() - reserved());
+  const openGoals = () => state.goals.filter((g) => goalLeft(g) > 0);
+
   /** Costes seguros y activos. */
   const activeSubs = () => state.subscriptions.filter((s) => s.active && !s.planned && !s.probable);
   /** Costes probables activos: salir, caprichos… Sin día de cobro. */
@@ -425,6 +436,28 @@
   }
 
 
+  /* ---------------- Plan de aportaciones ---------------- */
+  const STEPS = { day: ['Día a día', 'al día'], week: ['Semana a semana', 'a la semana'], month: ['Mes a mes', 'al mes'] };
+  const goalDate = (g) => g.date || state.simulator.cutoffDate;
+  const goalDays = (date) => Math.max(1, dayNum(date) - dayNum(todayISO()));
+  /** Fechas en las que tocaría aportar, de hoy a la fecha de la meta (la última siempre cae ese día). */
+  function stepDates(step, date) {
+    const t = todayISO(), end = dayNum(t) + goalDays(date), { d } = parseISO(t), out = [];
+    let n = dayNum(t), iso = t;
+    while (n < end) {
+      iso = step === 'month' ? nextBillingDate(isoAddDays(iso, 1), d) : isoAddDays(iso, step === 'week' ? 7 : 1);
+      n = Math.min(end, dayNum(iso));
+      out.push(n);
+    }
+    return out;
+  }
+  const goalSteps = (left, date, step) => MarioPlan.instalments(left, stepDates(step, date));
+  /** Lo que toca poner al día, a la semana y al mes. list: [{ left, date }] */
+  function paceHTML(list) {
+    return `<div class="pace">${Object.keys(STEPS).map((k) => `<div><b>${eur(sumBy(list.map((x) => goalSteps(x.left, x.date, k)[0]).filter(Boolean)))}</b><small>${STEPS[k][1]}</small></div>`).join('')}</div>`;
+  }
+
+
   /* ---------------- Movimientos y deshacer ---------------- */
   function applyTx({ title, amount, type, account, tag, sourceAction, restore, link, date }) {
     amount = round2(Math.abs(amount));
@@ -470,6 +503,17 @@
     toast(`Deshecho: <b>${esc(tx.title)}</b>`, 'info');
   }
 
+  /** Dinero que entra y se aparta para una meta. Si sobra, el resto queda disponible. */
+  function incomeToGoal(g, { amount, title, account, tag, sourceAction = 'goal-add', restore }) {
+    const part = Math.min(amount, goalLeft(g));
+    const contrib = { id: uid(), date: todayISO(), amount: round2(part), label: title };
+    g.contribs.push(contrib);
+    return applyTx({ title, amount, type: 'income', account, tag, sourceAction, restore, link: { goal: g.id, contrib: contrib.id } });
+  }
+  function goalToast(g, amount, undo) {
+    const left = goalLeft(g);
+    toast(left > 0 ? `<b>+${eur(amount)}</b> para ${esc(g.title)}. Quedan ${eur(left)}` : `¡<b>${esc(g.title)}</b> cubierto! Ya lo tienes todo`, 'pos', undo ? { undo: true } : {});
+  }
   function takeFrom(collection, id) {
     const a = state[collection];
     const index = a.findIndex((x) => x.id === id);
@@ -686,6 +730,7 @@
           <span class="hero-date">${fmtDate(todayISO(), false)}</span>
         </div>
         <button class="hero-amount ${total < 0 ? 'neg' : ''} ${ui.hide ? 'hidden-amt' : ''}" data-action="edit-balances" ${ui.hide ? '' : 'data-count'} aria-label="Cuadrar saldos">${ui.hide ? '••••<span class="dec"> €</span>' : moneyHTML(total)}</button>
+        ${reserved() > 0 ? `<div class="hero-sub">Libre <b>${ui.hide ? '•••' : eur(available())}</b> · Apartado para metas <b>${ui.hide ? '•••' : eur(reserved())}</b></div>` : ''}
         <div class="acc-pills">
           <button class="acc-pill" data-action="edit-balances"><span><i></i>Efectivo</span><b>${ui.hide ? '•••' : eur(cash)}</b></button>
           <button class="acc-pill" data-action="edit-balances"><span><i class="card"></i>Tarjeta</span><b>${ui.hide ? '•••' : eur(card)}</b></button>
@@ -928,8 +973,8 @@
       <div class="hero-amount ${neg ? 'neg' : 'pos-c'}">${moneyHTML(r.balance)}</div>
       <ul class="sum">
         ${row('Tienes ahora', plain(r.have))}
-        ${row('Te llegará', '+' + eur(r.income), 'pos')}
-        ${row('Gastos', '−' + eur(r.costs), 'neg')}
+        ${row('Te llegará', eurSigned(r.income), r.income ? 'pos' : '')}
+        ${row('Gastos', eurSigned(-r.costs), r.costs ? 'neg' : '')}
         ${row('Metas', (r.goals ? '−' : '') + eur(r.goals), r.goals ? 'neg' : '')}
       </ul>
       ${warn ? `<div class="note-chip neg">${warn}</div>` : ''}
@@ -947,22 +992,34 @@
   const GOAL_ICONS = { bag: 'Compra', phone: 'Móvil', laptop: 'Ordenador', game: 'Juegos', shirt: 'Ropa', plane: 'Viaje', bike: 'Transporte', gift: 'Regalo', piggy: 'Ahorro' };
   const goalIcon = (g) => I[GOAL_ICONS[g.icon] ? g.icon : g.kind === 'save' ? 'piggy' : 'bag'];
 
-  function goalRow(g) {
-    return `<li class="item ${g.active ? '' : 'off'}">
-      <span class="item-ico lav">${goalIcon(g)}</span>
-      <div class="item-main tap" data-action="edit-goal" data-id="${esc(g.id)}"><b>${esc(g.title)}</b><small>${g.active ? '−' + eur(g.amount) : eur(g.amount) + ' · no se resta'}</small></div>
-      <button class="mini ok" data-action="goal-done" data-id="${esc(g.id)}">${I.check}${g.kind === 'save' ? 'Conseguido' : 'Comprado'}</button>
-      ${switchEl(`data-action="goal-toggle" data-id="${esc(g.id)}" aria-label="Restar ${esc(g.title)}"`, g.active)}
+  const goalWhen = (g) => { const d = goalDate(g), late = dayNum(d) <= dayNum(todayISO()); return `${fmtDate(d, false)} · ${late ? 'la fecha ya llegó' : times(goalDays(d), 'día')}`; };
+  const goalBar = (g, cls = '') => `<span class="bar ${cls}"><i class="saved" style="width:${g.amount ? (goalSaved(g) / g.amount) * 100 : 0}%"></i></span>`;
+  const doneLabel = (g) => (g.kind === 'save' ? 'Conseguido' : 'Comprado');
+
+  function goalCard(g) {
+    const left = goalLeft(g), step = left > 0 && goalSteps(left, goalDate(g), ui.goalStep)[0];
+    return `<li class="goal ${g.active ? '' : 'off'}">
+      <button class="goal-main" data-action="open-goal" data-id="${esc(g.id)}">
+        <span class="goal-top"><span class="item-ico lav">${goalIcon(g)}</span>
+          <span class="goal-name"><b>${esc(g.title)}</b><small>${g.active ? goalWhen(g) : 'en pausa · no se resta'}</small></span>
+          <span class="goal-price"><b>${eurShort(g.amount)}</b><em class="${left > 0 ? '' : 'pos'}">${left > 0 ? `Faltan ${eurShort(left)}` : 'Cubierta'}</em></span></span>
+        ${goalBar(g)}
+      </button>
+      <div class="goal-foot"><span>${step ? `Toca aportar<b>${eur(step.amount)} ${STEPS[ui.goalStep][1]}</b>` : `Aportado<b>${eur(g.amount)}</b>`}</span>
+        ${left > 0 ? `<button class="mini ok" data-action="contribute" data-id="${esc(g.id)}">${I.plus}Aportar</button>` : `<button class="mini ok" data-action="goal-done" data-id="${esc(g.id)}">${I.check}${doneLabel(g)}</button>`}</div>
     </li>`;
   }
 
   function viewGoals() {
-    const total = sumBy(activeGoals());
-    return `<div class="panel">
-        <div class="panel-head"><h3>Lo que quieres comprar</h3>${total > 0 ? `<span class="item-amt neg">−${eur(total)}</span>` : ''}</div>
-        <ul class="list">${state.goals.map(goalRow).join('') || '<li class="empty">Añade una meta con su precio y se restará de lo que te queda.</li>'}</ul>
-        <button class="add-row" data-action="edit-goal">${I.plus}Añadir meta</button>
-      </div>`;
+    if (!state.goals.length) return `<div class="panel"><div class="empty"><b>¿Qué te quieres comprar?</b>Pon el precio y la fecha. Se restará de lo que te queda y verás cuánto ir aportando cada día, semana o mes.</div>
+        <button class="add-row" data-action="edit-goal">${I.plus}Añadir meta</button></div>`;
+    const list = activeGoals(), todo = list.filter((g) => goalLeft(g) > 0), saved = sumBy(list, goalSaved), total = sumBy(activeGoals());
+    const sorted = [...state.goals].sort((a, b) => dayNum(goalDate(a)) - dayNum(goalDate(b)));
+    return `${todo.length ? `<section class="box goal-plan"><h3>Tu plan de aportaciones</h3>
+        ${paceHTML(todo.map((g) => ({ left: goalLeft(g), date: goalDate(g) })))}
+        <p class="pace-note">Llevas <b>${eur(saved)}</b> de <b>${eur(total)}</b>${todo.length > 1 ? `, entre ${todo.length} metas` : ''}.</p></section>` : ''}
+      <ul class="goals">${sorted.map(goalCard).join('')}</ul>
+      <button class="add-goal" data-action="edit-goal">${I.plus}Añadir meta</button>`;
   }
 
   function viewSim() {
@@ -1082,6 +1139,7 @@
         <div class="field"><span id="m-acc">Cuenta</span>${segRadio('account', [['cash', 'Efectivo'], ['card', 'Tarjeta']], 'cash')}</div>
         <div class="field" id="m-tag"><span>Etiqueta</span>${segRadio('tag', [['personal', 'Personal'], ['project', 'Proyecto']], 'personal', 'sm')}</div>
         <div class="field" id="m-rep"><span>¿Se repite?</span>${segRadio('repeat', [['', 'No'], ['week', 'Cada semana'], ['month', 'Cada mes']], '', 'sm')}</div>
+        ${openGoals().length ? `<div class="field" id="m-goal"><span>Apartar para una meta</span><div class="choices"><label><input type="radio" name="goal" value="" checked><span>Ninguna</span></label>${openGoals().map((g) => `<label><input type="radio" name="goal" value="${esc(g.id)}"><span>${esc(g.title)}</span></label>`).join('')}</div></div>` : ''}
         <button class="btn btn-primary btn-block" type="submit" id="m-submit">Añadir</button>
       </form>`,
       onMount: (s) => {
@@ -1095,6 +1153,8 @@
           s.querySelector('#m-tag').style.display = k === 'doubt' ? 'none' : '';
           s.querySelector('#m-quick').style.display = k === 'income' && quick.length ? '' : 'none';
           s.querySelector('#m-rep').style.display = k === 'income' ? '' : 'none';
+          const mg = s.querySelector('#m-goal');
+          if (mg) mg.style.display = k === 'income' ? '' : 'none';
           f.title.placeholder = cfg.ph;
         };
         f.addEventListener('change', (e) => { if (e.target.name === 'kind') sync(); });
@@ -1197,6 +1257,116 @@
     });
   }
 
+  /* ---------------- Ficha de una meta ---------------- */
+  /** Calendario de aportaciones: qué día toca, cuánto y cuánto llevarías. */
+  function goalPlanHTML(g) {
+    const saved = goalSaved(g), list = goalSteps(goalLeft(g), goalDate(g), ui.goalStep), max = 60;
+    let sum = saved;
+    const rows = list.map((x) => { sum = round2(sum + x.amount); return `<li><span>${fmtDay(x.day)}<small>Llevarías ${eur(sum)}</small></span><span class="pos">+${eur(x.amount)}</span></li>`; });
+    return `<div class="seg sm">${Object.entries(STEPS).map(([k, v]) => `<button type="button" class="${ui.goalStep === k ? 'on' : ''}" data-action="goal-step" data-v="${k}" data-id="${esc(g.id)}">${v[0].split(' ')[0]}</button>`).join('')}</div>
+      <p class="pace-note"><b>${times(list.length, 'aportación').replace('aportacións', 'aportaciones')}</b> de ${eur(list[0].amount)} hasta el ${fmtDate(goalDate(g), false)}</p>
+      <ul class="lines gd-steps">${rows.slice(0, max).join('')}${rows.length > max ? `<li><span class="muted">y ${rows.length - max} más</span><span></span></li>` : ''}</ul>`;
+  }
+  function goalDetail(g) {
+    const saved = goalSaved(g), left = goalLeft(g);
+    const week = left > 0 ? goalSteps(left, goalDate(g), 'week')[0].amount : 0, max = Math.max(5, Math.ceil(left));
+    const history = [...g.contribs].reverse();
+    return `<div class="gd-head"><span class="item-ico lav">${goalIcon(g)}</span>
+        <div><b>${eur(saved)}</b><small>aportados de ${eur(g.amount)}</small></div>
+        <button class="btn btn-ghost btn-sm" data-action="edit-goal" data-id="${esc(g.id)}">${I.edit}Editar</button></div>
+      ${goalBar(g, 'big')}
+      ${left > 0 ? `<div class="preview">
+        <p class="pv-title">Faltan ${eur(left)} · ${goalWhen(g)}</p>
+        ${paceHTML([{ left, date: goalDate(g) }])}
+        <label class="what-if"><span>Si aporto <b id="wi-val"></b> a la semana</span><input type="range" class="range" min="1" max="${max}" step="1" value="${clamp(Math.ceil(week), 1, max)}" data-whatif="${esc(g.id)}" aria-label="Aportación semanal"></label>
+        <p class="pace-note" id="wi-out"></p>
+      </div>
+      <button class="btn btn-green btn-block" data-action="contribute" data-id="${esc(g.id)}">${I.plus}Aportar dinero</button>` : '<div class="preview"><div class="pv-head pos">¡Cubierta!</div><p class="pace-note">Ya tienes apartado todo el dinero.</p></div>'}
+      <div class="row-btns ${saved > 0 ? '' : 'one'}">
+        <button class="btn ${left > 0 ? 'btn-ghost' : 'btn-green'} btn-sm" data-action="goal-done" data-id="${esc(g.id)}">${I.check}${doneLabel(g)}</button>
+        ${saved > 0 ? `<button class="btn btn-ghost btn-sm" data-action="withdraw" data-id="${esc(g.id)}">${I.minus}Sacar dinero</button>` : ''}
+      </div>
+      ${left > 0 ? `<h4 class="gd-title">Calendario</h4><div id="gd-plan">${goalPlanHTML(g)}</div>` : ''}
+      ${history.length ? `<h4 class="gd-title">Lo que has aportado</h4><ul class="lines">${history.map((c) => `<li><span>${esc(c.label)}<small>${fmtDate(c.date, false)}</small></span><span class="${c.amount > 0 ? 'pos' : 'neg'}">${eurSigned(c.amount)}</span></li>`).join('')}</ul>` : ''}
+      <div class="opt-row"><span>Restar de lo que me queda</span>${switchEl(`data-action="goal-toggle" data-id="${esc(g.id)}" aria-label="Restar ${esc(g.title)}"`, g.active)}</div>`;
+  }
+  function openGoal(id) {
+    const g = findById('goals', id);
+    if (!g) return;
+    const s = openSheet({ title: g.title, body: goalDetail(g) });
+    const r = s.querySelector('[data-whatif]');
+    if (r) whatIf(r);
+  }
+  /** Deslizador: con X € a la semana, ¿cuándo estaría cubierta? */
+  function whatIf(r) {
+    const g = findById('goals', r.dataset.whatif);
+    if (!g) return;
+    const week = parseFloat(r.value), done = isoAddDays(todayISO(), Math.ceil(goalLeft(g) / week - 1e-9) * 7);
+    const diff = dayNum(goalDate(g)) - dayNum(done), d = times(Math.abs(diff), 'día');
+    document.getElementById('wi-val').textContent = eurShort(week);
+    const out = document.getElementById('wi-out');
+    // la última semana puede pasarse un poco de la fecha sin llegar tarde
+    out.innerHTML = `Lo cubres el <b>${fmtDate(done, dayNum(done) - dayNum(todayISO()) > 300)}</b>${diff > 0 ? `, ${d} antes` : diff > -7 ? ', justo a tiempo' : `, ${d} tarde`}.`;
+    out.className = `pace-note ${diff > -7 ? 'pos' : 'neg'}`;
+  }
+
+  function contributeSheet(id) {
+    const g = findById('goals', id);
+    if (!g || goalLeft(g) <= 0) return;
+    const left = goalLeft(g), next = goalSteps(left, goalDate(g), ui.goalStep)[0].amount, free = Math.max(0, available());
+    const due = [...state.pendingIncome.map((x) => ({ ...x, coll: 'pendingIncome' })), ...state.uncertainIncome.map((x) => ({ ...x, coll: 'uncertainIncome' }))];
+    openSheet({
+      title: `Aportar a ${g.title}`,
+      body: `<form class="form" data-form="contribute" data-id="${esc(id)}" autocomplete="off">
+        ${segRadio('source', [['new', 'Dinero nuevo'], ['have', 'De mi saldo'], ...(due.length ? [['due', 'Un cobro']] : [])], 'new', 'sm')}
+        <p class="hint" id="c-hint"></p>
+        <div id="c-amount-box"><div class="big-amount pos"><input name="amount" type="text" inputmode="decimal" placeholder="0" aria-label="Importe" data-autofocus></div>
+          <div class="quick"><button type="button" data-set="${next}">Lo que toca · ${eur(next)}</button>${[5, 10].map((n) => `<button type="button" data-plus="${n}">+${n} €</button>`).join('')}<button type="button" data-set="${left}">Todo</button></div></div>
+        <div class="choices col" id="c-due">${due.map((x, i) => `<label><input type="radio" name="due" value="${x.coll}:${esc(x.id)}" data-amount="${x.amount}" ${i ? '' : 'checked'}><span>${esc(x.title)}${x.coll === 'uncertainIncome' ? '<small>en duda</small>' : ''}</span><b>${eurShort(x.amount)}</b></label>`).join('')}</div>
+        <div class="form" id="c-new"><label class="field"><span>De dónde sale (opcional)</span><input class="input" name="title" maxlength="80" placeholder="Ej. Vender ropa"></label>
+          <div class="field"><span>Entra en</span>${segRadio('account', [['cash', 'Efectivo'], ['card', 'Tarjeta']], 'cash', 'sm')}</div></div>
+        <div class="preview"><span class="bar big" id="c-bar"></span><p class="pace-note" id="c-out"></p></div>
+        <button class="btn btn-green btn-block" type="submit" id="c-submit">Aportar</button>
+      </form>`,
+      onMount: (s) => {
+        const f = s.querySelector('form'), $ = (q) => s.querySelector(q);
+        const hints = { new: 'Dinero que acabas de ganar: suma a tu saldo y queda apartado.', have: `Lo apartas de tus ${eur(free)} libres. Tu saldo no cambia.`, due: 'Lo marcas como cobrado y queda apartado para esta meta.' };
+        const sync = () => {
+          const src = f.source.value;
+          $('#c-hint').textContent = hints[src];
+          $('#c-amount-box').hidden = src === 'due';
+          $('#c-due').hidden = src !== 'due';
+          $('#c-new').hidden = src !== 'new';
+          const amount = src === 'due' ? parseFloat(s.querySelector('[name=due]:checked').dataset.amount) : parseAmount(f.amount.value) || 0;
+          const part = Math.max(0, Math.min(amount, left)), after = round2(left - part), extra = round2(amount - part);
+          const now = goalSaved(g);
+          $('#c-bar').innerHTML = `<i class="saved" style="width:${(now / g.amount) * 100}%"></i><i class="add" style="width:${(part / g.amount) * 100}%"></i>`;
+          $('#c-out').textContent = src === 'have' && amount > free ? `Solo tienes ${eur(free)} libres.`
+            : after > 0 ? `Llevarías ${eur(now + part)} de ${eur(g.amount)}.` : `¡Cubierta del todo!${extra > 0 ? (src === 'have' ? ` Solo se apartan ${eur(part)}.` : ` Los ${eur(extra)} que sobran quedan libres.`) : ''}`;
+          $('#c-submit').textContent = amount > 0 ? `Aportar ${eurShort(src === 'have' ? part : amount)}` : 'Aportar';
+        };
+        const put = (n) => { f.amount.value = toInputNum(n); fitAmount(f.amount); sync(); };
+        s.querySelectorAll('[data-plus]').forEach((b) => b.addEventListener('click', () => put((parseAmount(f.amount.value) || 0) + Number(b.dataset.plus))));
+        s.querySelectorAll('[data-set]').forEach((b) => b.addEventListener('click', () => put(Number(b.dataset.set))));
+        f.addEventListener('input', sync);
+        sync();
+      }
+    });
+  }
+
+  function withdrawSheet(id) {
+    const g = findById('goals', id);
+    if (!g) return;
+    openSheet({
+      title: `Sacar de ${g.title}`,
+      body: `<form class="form" data-form="withdraw" data-id="${esc(id)}" autocomplete="off">
+        <p class="hint">Tienes ${eur(goalSaved(g))} apartados. Lo que saques vuelve a quedar libre; tu saldo no cambia.</p>
+        <div class="big-amount"><input name="amount" type="text" inputmode="decimal" value="${esc(toInputNum(goalSaved(g)))}" aria-label="Importe" data-autofocus></div>
+        <button class="btn btn-primary btn-block" type="submit">Sacar</button>
+      </form>`
+    });
+  }
+
   /** Ver, corregir o anular cualquier movimiento, no solo el último. */
   function txSheet(id) {
     const t = findById('transactions', id);
@@ -1216,13 +1386,13 @@
     });
   }
 
-  /** Lo que te quedaría con la meta, calculado mientras se escribe. */
-  function goalPreview(amount, g) {
-    const r = planResult(), cut = fmtDate(r.endISO, false), before = round2(r.balance + (g && g.active ? g.amount : 0));
-    if (!r.valid) return '';
-    if (!(amount > 0)) return `<p class="pace-note">Ahora te quedarían ${plain(before)} el ${cut}.</p>`;
-    const after = round2(before - amount);
-    return `<div class="pv-head ${after < 0 ? 'neg' : 'pos'}">Te quedarían ${plain(after)}</div><p class="pace-note">${plain(before)} − ${eur(amount)}, el ${cut}</p>`;
+  /** Lo que te quedaría con la meta y lo que habría que ir aportando, calculado mientras se escribe. */
+  function goalPreview(amount, date, g) {
+    const r = planResult(), before = round2(r.balance + (g && g.active ? g.amount : 0));
+    if (!(amount > 0)) return '<p class="pace-note">Pon el precio para ver tu plan.</p>';
+    const left = round2(amount - (g ? goalSaved({ ...g, amount }) : 0)), after = round2(before - amount);
+    return `${left > 0 ? `<p class="pv-title">Tendrías que aportar</p>${paceHTML([{ left, date }])}` : '<div class="pv-head pos">Ya la tienes cubierta</div>'}
+      ${r.valid ? `<p class="pace-note">El ${fmtDate(r.endISO, false)} te quedarían <b class="${after < 0 ? 'neg' : 'pos'}">${plain(after)}</b> (${plain(before)} − ${eur(amount)})</p>` : ''}`;
   }
 
   function goalSheet(id = null) {
@@ -1232,6 +1402,7 @@
       body: `<form class="form" data-form="goal" data-id="${esc(id || '')}" autocomplete="off">
         <div class="big-amount"><input name="amount" type="text" inputmode="decimal" placeholder="0" value="${esc(toInputNum(g ? g.amount : ''))}" aria-label="Precio" data-autofocus></div>
         <label class="field"><span>Qué es</span><input class="input" name="title" maxlength="80" required placeholder="Ej. Un regalo" value="${esc(g?.title || '')}"></label>
+        <label class="field"><span>Para cuándo</span><input class="input" name="date" type="date" min="${isoAddDays(todayISO(), 1)}" value="${esc(g ? goalDate(g) : state.simulator.cutoffDate)}"></label>
         <div class="icon-pick" role="radiogroup" aria-label="Icono">${Object.entries(GOAL_ICONS).map(([k, l]) => `<label title="${l}"><input type="radio" name="icon" value="${k}" aria-label="${l}" ${k === (g ? (GOAL_ICONS[g.icon] ? g.icon : g.kind === 'save' ? 'piggy' : 'bag') : 'bag') ? 'checked' : ''}>${I[k]}</label>`).join('')}</div>
         <div class="preview" id="g-preview" aria-live="polite"></div>
         <button class="btn btn-primary btn-block" type="submit">${g ? 'Guardar' : 'Añadir meta'}</button>
@@ -1239,7 +1410,7 @@
       </form>`,
       onMount: (s) => {
         const f = s.querySelector('form');
-        const sync = () => { s.querySelector('#g-preview').innerHTML = goalPreview(parseAmount(f.amount.value), g); };
+        const sync = () => { s.querySelector('#g-preview').innerHTML = goalPreview(parseAmount(f.amount.value), isValidISO(f.date.value) ? f.date.value : state.simulator.cutoffDate, g); };
         f.addEventListener('input', sync);
         sync();
       }
@@ -1464,6 +1635,10 @@
       case 'plan-tab': ui.planTab = el.dataset.v; render(); break;
       case 'edit-goal': goalSheet(id || null); break;
       case 'goal-toggle': { const g = findById('goals', id); if (g) { g.active = !g.active; save(); render(); } break; }
+      case 'open-goal': openGoal(id); break;
+      case 'goal-step': { ui.goalStep = el.dataset.v; const g = findById('goals', id); if (g) document.getElementById('gd-plan').innerHTML = goalPlanHTML(g); render(); break; }
+      case 'contribute': contributeSheet(id); break;
+      case 'withdraw': withdrawSheet(id); break;
       case 'edit-tx': txSheet(id); break;
       case 'delete-tx': {
         const t = findById('transactions', id);
@@ -1477,14 +1652,14 @@
         const g = findById('goals', id);
         if (!g) return;
         if (g.kind === 'buy') { payOneOffSheet(id, 'goals'); return; }
-        if (!await confirmSheet({ title: 'Meta conseguida', message: `«${esc(g.title)}» saldrá de tus metas. Tu saldo no cambia.`, okLabel: 'Conseguido' })) return;
+        if (!await confirmSheet({ title: 'Meta conseguida', message: `«${esc(g.title)}» saldrá de tus metas${goalSaved(g) > 0 ? ` y sus ${eur(goalSaved(g))} apartados quedarán libres` : ''}. Tu saldo no cambia.`, okLabel: 'Conseguido' })) return;
         takeFrom('goals', id); save(); render(); toast('Meta conseguida', 'pos');
         break;
       }
       case 'delete-goal': {
         const g = findById('goals', id);
         if (!g) return;
-        if (!await confirmSheet({ title: 'Eliminar meta', message: `¿Eliminar «${esc(g.title)}»? Sus ${eur(g.amount)} dejarán de restarse.`, okLabel: 'Eliminar', danger: true })) return;
+        if (!await confirmSheet({ title: 'Eliminar meta', message: `¿Eliminar «${esc(g.title)}»? Sus ${eur(g.amount)} dejarán de restarse${goalSaved(g) > 0 ? ` y lo apartado quedará libre` : ''}.`, okLabel: 'Eliminar', danger: true })) return;
         takeFrom('goals', id); save(); render();
         break;
       }
@@ -1658,6 +1833,7 @@
           ui.homeTab = 'doubt'; save(); render(); toast(`En duda: <b>${eur(amount)}</b>`, 'info');
         } else {
           const type = k === 'income' ? 'income' : 'expense';
+          const goal = type === 'income' && get('goal') ? findById('goals', get('goal')) : null;
           const sourceAction = 'manual';
           if (type === 'income' && get('repeat')) {
             const t = todayISO(), fixed = { title, amount, account, freq: get('repeat'), weekday: weekdayOf(dayNum(t)), billingDay: parseISO(t).d, active: true };
@@ -1665,9 +1841,11 @@
             if (same) Object.assign(same, fixed); else state.recurringIncome.push({ id: uid(), startDate: '', endDate: '', ...fixed });
             (same || state.recurringIncome.at(-1)).lastPaid = t;   // el de hoy ya está cobrado
           }
-          applyTx({ title, amount, type, account, tag, sourceAction });
+          if (goal) incomeToGoal(goal, { title, amount, account, tag, sourceAction });
+          else applyTx({ title, amount, type, account, tag, sourceAction });
           ui.homeTab = 'moves';
           if (ui.view !== 'inicio') setView('inicio'); else render();
+          if (goal) { goalToast(goal, amount, true); break; }
           toast(`${type === 'income' ? 'Ingreso' : 'Gasto'} <b>${type === 'income' ? '+' : '−'}${eur(amount)}</b> · ${ACCOUNTS[account]}`, type === 'income' ? 'pos' : 'neg', { undo: true });
         }
         break;
@@ -1721,6 +1899,39 @@
         toast(`<b>+${eur(amount)}</b> cobrado${amount !== x.amount ? ` (previsto ${eur(x.amount)})` : ''}`, 'pos', { undo: true });
         break;
       }
+      case 'contribute': {
+        const g = findById('goals', form.dataset.id), src = get('source');
+        if (!g) return closeSheet();
+        let amount = parseAmount(get('amount')), undo = true;
+        if (src === 'due') {
+          const [coll, ...rest] = get('due').split(':');
+          const it = findById(coll, rest.join(':'));
+          if (!it) return;
+          amount = it.amount;
+          const restore = takeFrom(coll, it.id);
+          delete state.simulator.uncertain[it.id];
+          incomeToGoal(g, { amount, title: it.title, account: it.targetAccount, tag: it.category, restore });
+        } else {
+          if (!(amount > 0)) return bad('amount', 'Pon un importe');
+          if (src === 'have') {
+            amount = Math.min(amount, goalLeft(g));
+            if (amount > available()) return bad('amount', `Solo tienes ${eur(Math.max(0, available()))} libres`);
+            g.contribs.push({ id: uid(), date: todayISO(), amount, label: 'De mi saldo' });
+            undo = false;
+          } else incomeToGoal(g, { amount, title: get('title') || `Para ${g.title}`, account: get('account'), tag: 'personal' });
+        }
+        save(); render(); openGoal(g.id); goalToast(g, amount, undo);
+        break;
+      }
+      case 'withdraw': {
+        const g = findById('goals', form.dataset.id), amount = parseAmount(get('amount'));
+        if (!g) return closeSheet();
+        if (!(amount > 0)) return bad('amount', 'Pon un importe');
+        if (amount > goalSaved(g)) return bad('amount', `Solo hay ${eur(goalSaved(g))}`);
+        g.contribs.push({ id: uid(), date: todayISO(), amount: -amount, label: 'Dinero sacado' });
+        save(); render(); openGoal(g.id); toast(`${eur(amount)} vuelven a quedar libres`, 'info');
+        break;
+      }
       case 'tx': {
         const t = findById('transactions', form.dataset.id), amount = parseAmount(get('amount')), title = get('title');
         if (!t) return closeSheet();
@@ -1738,7 +1949,9 @@
         if (!(amount > 0)) return bad('amount', 'Pon el precio');
         if (!title) return bad('title', 'Escribe qué es');
         const g = form.dataset.id ? findById('goals', form.dataset.id) : null;
-        const data = { title, amount, icon: get('icon'), kind: get('icon') === 'piggy' ? 'save' : 'buy' };
+        // la fecha del plan no se guarda: así la meta la sigue si la cambias
+        const date = isValidISO(get('date')) && get('date') !== state.simulator.cutoffDate ? get('date') : '';
+        const data = { title, amount, date, icon: get('icon'), kind: get('icon') === 'piggy' ? 'save' : 'buy' };
         if (g) Object.assign(g, data); else state.goals.push({ id: uid(), active: true, contribs: [], ...data });
         ui.view = 'plan'; ui.planTab = 'goals';
         save(); closeSheet(); render();
@@ -1794,6 +2007,7 @@
   function handleInput(e) {
     const t = e.target, sim = state.simulator;
     if (t.matches('input.range')) paintRange(t);
+    if (t.dataset.whatif) { whatIf(t); return; }
     if (t.matches('.big-amount input')) { fitAmount(t); return; }
     if (t.dataset.simOneoff) {
       const v = round2(parseFloat(t.value) || 0);
