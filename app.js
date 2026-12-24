@@ -9,7 +9,7 @@
   const ACCOUNTS = { cash: 'Efectivo', card: 'Tarjeta' };
   const TAGS = { personal: 'Personal', project: 'Proyecto' };
   const MONTHS = ['ene', 'feb', 'mar', 'abr', 'may', 'jun', 'jul', 'ago', 'sep', 'oct', 'nov', 'dic'];
-  const APP_VERSION = '15 · 24 dic 2026';
+  const APP_VERSION = '16 · 24 dic 2026';
   const CUTOFF_DAY = 20; // las cuotas se cobran los días 20: son los cortes naturales
 
   /* ---------------- Iconos ---------------- */
@@ -452,9 +452,33 @@
     return out;
   }
   const goalSteps = (left, date, step) => MarioPlan.instalments(left, stepDates(step, date));
-  /** Lo que toca poner al día, a la semana y al mes. list: [{ left, date }] */
-  function paceHTML(list) {
-    return `<div class="pace">${Object.keys(STEPS).map((k) => `<div><b>${eur(sumBy(list.map((x) => goalSteps(x.left, x.date, k)[0]).filter(Boolean)))}</b><small>${STEPS[k][1]}</small></div>`).join('')}</div>`;
+  /** Lo que hay que ganar de más para acabar el plan en 0 €, ni un euro más. */
+  const shortfall = (balance) => Math.max(0, round2(-balance));
+  /** Reparte lo que falta entre las metas: tu dinero cubre primero las más próximas
+   *  y lo que falta recae en las últimas. Devuelve { idMeta: € por ganar }. */
+  function goalNeeds(goals = state.goals, balance = planResult().balance) {
+    let miss = shortfall(balance);
+    const out = {};
+    [...goals].filter((g) => g.active).sort((a, b) => dayNum(goalDate(a)) - dayNum(goalDate(b))).reverse()
+      .forEach((g) => { out[g.id] = Math.min(goalLeft(g), miss); miss = round2(miss - out[g.id]); });
+    return out;
+  }
+  /** Lo que falta ganar para una meta. En pausa: lo que faltaría si la activaras. */
+  const goalNeed = (g) => (g.active ? goalNeeds()[g.id] : goalNeeds([...state.goals.filter((x) => x.id !== g.id), { ...g, active: true }], planResult().balance - g.amount)[g.id]);
+  /** Se reparte hasta la fecha de la meta, sin pasar de la del plan. */
+  const payDate = (g) => (dayNum(goalDate(g)) < dayNum(state.simulator.cutoffDate) ? goalDate(g) : state.simulator.cutoffDate);
+  /** Lo que toca ganar al día, a la semana y al mes. */
+  function paceHTML(need, date) {
+    return `<div class="pace">${Object.keys(STEPS).map((k) => `<div><b>${eur(goalSteps(need, date, k)[0].amount)}</b><small>${STEPS[k][1]}</small></div>`).join('')}</div>`;
+  }
+  /** Calendario de cuotas. note(acumulado) explica cómo vas después de cada una. */
+  function calendarHTML(need, date, note, id = '') {
+    const list = goalSteps(need, date, ui.goalStep), max = 60;
+    let sum = 0;
+    const rows = list.map((x) => { sum = round2(sum + x.amount); return `<li><span>${fmtDay(x.day)}<small>${note(sum)}</small></span><span class="pos">+${eur(x.amount)}</span></li>`; });
+    return `<div class="seg sm">${Object.entries(STEPS).map(([k, v]) => `<button type="button" class="${ui.goalStep === k ? 'on' : ''}" data-action="goal-step" data-v="${k}" data-id="${esc(id)}">${v[0].split(' ')[0]}</button>`).join('')}</div>
+      <p class="pace-note"><b>${list.length === 1 ? '1 vez' : `${list.length} veces`}</b> ${eur(list[0].amount)} hasta el ${fmtDate(date, false)}</p>
+      <ul class="lines gd-steps">${rows.slice(0, max).join('')}${rows.length > max ? `<li><span class="muted">y ${rows.length - max} más</span><span></span></li>` : ''}</ul>`;
   }
 
 
@@ -812,7 +836,7 @@
     const r = planResult();
     if (!r.valid) return '';
     return `<button class="home-plan" data-nav="plan"><span class="item-ico lav">${I.target}</span>
-      <span class="hp-text"><b>Te quedarán el ${fmtDate(r.endISO, false)}</b><small>Con tus ingresos, gastos y metas</small></span>
+      <span class="hp-text"><b>${r.balance < 0 ? 'Te faltarán' : 'Te quedarán'} el ${fmtDate(r.endISO, false)}</b><small>${r.balance < 0 ? `Gana <span class="amt">${eur(goalSteps(shortfall(r.balance), r.endISO, 'week')[0].amount)}</span> a la semana y llegas a 0` : 'Con tus ingresos, gastos y metas'}</small></span>
       <span class="item-amt amt ${r.balance < 0 ? 'neg' : 'pos'}">${plain(r.balance)}</span></button>`;
   }
 
@@ -966,8 +990,7 @@
     if (!r.valid) return '<section class="hero plain"><div class="hero-label">Elige una fecha futura</div><div class="hero-pad"></div></section>';
     const neg = r.balance < 0;
     const row = (l, v, cls = '') => `<li><span>${l}</span><b class="${cls}">${v}</b></li>`;
-    const warn = neg ? `Para llegar a 0 € gana ${eur(MarioPlan.perDay(-r.balance, r.days))} más al día`
-      : r.margin < 0 ? `Ojo: antes, el ${fmtDay(r.lowDay)}, te quedarías en ${plain(r.margin)}.` : '';
+    const warn = !neg && r.margin < 0 ? `Ojo: antes, el ${fmtDay(r.lowDay)}, te quedarías en ${plain(r.margin)}.` : '';
     return `<section class="hero plain plan-hero">
       <div class="hero-label">${neg ? 'Te faltarán' : 'Te quedarán'} el ${fmtDate(r.endISO)}</div>
       <div class="hero-amount ${neg ? 'neg' : 'pos-c'}">${moneyHTML(r.balance)}</div>
@@ -977,8 +1000,9 @@
         ${row('Gastos', eurSigned(-r.costs), r.costs ? 'neg' : '')}
         ${row('Metas', (r.goals ? '−' : '') + eur(r.goals), r.goals ? 'neg' : '')}
       </ul>
-      ${warn ? `<div class="note-chip neg">${warn}</div>` : ''}
-      <button class="link" data-action="sim-breakdown">Ver desglose</button>
+      ${neg ? `<div class="to-zero"><p class="pv-title">Para quedarte en 0 €, gana de más</p>${paceHTML(shortfall(r.balance), r.endISO)}</div>`
+        : warn ? `<div class="note-chip neg">${warn}</div>` : r.goals ? '<div class="note-chip pos">Te llega para todas tus metas</div>' : ''}
+      <div class="hero-links"><button class="link" data-action="sim-breakdown">Ver desglose</button>${neg ? '<button class="link" data-action="zero-plan">Ver calendario</button>' : ''}</div>
     </section>`;
   }
 
@@ -993,32 +1017,29 @@
   const goalIcon = (g) => I[GOAL_ICONS[g.icon] ? g.icon : g.kind === 'save' ? 'piggy' : 'bag'];
 
   const goalWhen = (g) => { const d = goalDate(g), late = dayNum(d) <= dayNum(todayISO()); return `${fmtDate(d, false)} · ${late ? 'la fecha ya llegó' : times(goalDays(d), 'día')}`; };
-  const goalBar = (g, cls = '') => `<span class="bar ${cls}"><i class="saved" style="width:${g.amount ? (goalSaved(g) / g.amount) * 100 : 0}%"></i></span>`;
+  /** Verde: aportado. Azul: lo cubre tu dinero. Vacío: falta ganarlo. */
+  const goalBar = (g, need, cls = '') => { const w = (n) => `${g.amount ? (n / g.amount) * 100 : 0}%`; return `<span class="bar ${cls}"><i class="saved" style="width:${w(goalSaved(g))}"></i><i class="plan" style="width:${w(goalLeft(g) - need)}"></i></span>`; };
   const doneLabel = (g) => (g.kind === 'save' ? 'Conseguido' : 'Comprado');
 
   function goalCard(g) {
-    const left = goalLeft(g), step = left > 0 && goalSteps(left, goalDate(g), ui.goalStep)[0];
+    const left = goalLeft(g), need = goalNeed(g), step = need > 0 && goalSteps(need, payDate(g), ui.goalStep)[0];
     return `<li class="goal ${g.active ? '' : 'off'}">
       <button class="goal-main" data-action="open-goal" data-id="${esc(g.id)}">
         <span class="goal-top"><span class="item-ico lav">${goalIcon(g)}</span>
           <span class="goal-name"><b>${esc(g.title)}</b><small>${g.active ? goalWhen(g) : 'en pausa · no se resta'}</small></span>
-          <span class="goal-price"><b>${eurShort(g.amount)}</b><em class="${left > 0 ? '' : 'pos'}">${left > 0 ? `Faltan ${eurShort(left)}` : 'Cubierta'}</em></span></span>
-        ${goalBar(g)}
+          <span class="goal-price"><b>${eurShort(g.amount)}</b><em class="${need > 0 ? 'neg' : 'pos'}">${need > 0 ? `Faltan ${eurShort(need)}` : left > 0 ? 'Te llega' : 'Cubierta'}</em></span></span>
+        ${goalBar(g, need)}
       </button>
-      <div class="goal-foot"><span>${step ? `Toca aportar<b>${eur(step.amount)} ${STEPS[ui.goalStep][1]}</b>` : `Aportado<b>${eur(g.amount)}</b>`}</span>
+      <div class="goal-foot"><span>${step ? `Toca ganar<b>${eur(step.amount)} ${STEPS[ui.goalStep][1]}</b>` : `Aportado<b>${eurShort(goalSaved(g))} de ${eurShort(g.amount)}</b>`}</span>
         ${left > 0 ? `<button class="mini ok" data-action="contribute" data-id="${esc(g.id)}">${I.plus}Aportar</button>` : `<button class="mini ok" data-action="goal-done" data-id="${esc(g.id)}">${I.check}${doneLabel(g)}</button>`}</div>
     </li>`;
   }
 
   function viewGoals() {
-    if (!state.goals.length) return `<div class="panel"><div class="empty"><b>¿Qué te quieres comprar?</b>Pon el precio y la fecha. Se restará de lo que te queda y verás cuánto ir aportando cada día, semana o mes.</div>
+    if (!state.goals.length) return `<div class="panel"><div class="empty"><b>¿Qué te quieres comprar?</b>Pon el precio y la fecha. Se restará de lo que te queda y, si no te llega, verás cuánto ganar cada día, semana o mes.</div>
         <button class="add-row" data-action="edit-goal">${I.plus}Añadir meta</button></div>`;
-    const list = activeGoals(), todo = list.filter((g) => goalLeft(g) > 0), saved = sumBy(list, goalSaved), total = sumBy(activeGoals());
     const sorted = [...state.goals].sort((a, b) => dayNum(goalDate(a)) - dayNum(goalDate(b)));
-    return `${todo.length ? `<section class="box goal-plan"><h3>Tu plan de aportaciones</h3>
-        ${paceHTML(todo.map((g) => ({ left: goalLeft(g), date: goalDate(g) })))}
-        <p class="pace-note">Llevas <b>${eur(saved)}</b> de <b>${eur(total)}</b>${todo.length > 1 ? `, entre ${todo.length} metas` : ''}.</p></section>` : ''}
-      <ul class="goals">${sorted.map(goalCard).join('')}</ul>
+    return `<ul class="goals">${sorted.map(goalCard).join('')}</ul>
       <button class="add-goal" data-action="edit-goal">${I.plus}Añadir meta</button>`;
   }
 
@@ -1258,35 +1279,42 @@
   }
 
   /* ---------------- Ficha de una meta ---------------- */
-  /** Calendario de aportaciones: qué día toca, cuánto y cuánto llevarías. */
-  function goalPlanHTML(g) {
-    const saved = goalSaved(g), list = goalSteps(goalLeft(g), goalDate(g), ui.goalStep), max = 60;
-    let sum = saved;
-    const rows = list.map((x) => { sum = round2(sum + x.amount); return `<li><span>${fmtDay(x.day)}<small>Llevarías ${eur(sum)}</small></span><span class="pos">+${eur(x.amount)}</span></li>`; });
-    return `<div class="seg sm">${Object.entries(STEPS).map(([k, v]) => `<button type="button" class="${ui.goalStep === k ? 'on' : ''}" data-action="goal-step" data-v="${k}" data-id="${esc(g.id)}">${v[0].split(' ')[0]}</button>`).join('')}</div>
-      <p class="pace-note"><b>${times(list.length, 'aportación').replace('aportacións', 'aportaciones')}</b> de ${eur(list[0].amount)} hasta el ${fmtDate(goalDate(g), false)}</p>
-      <ul class="lines gd-steps">${rows.slice(0, max).join('')}${rows.length > max ? `<li><span class="muted">y ${rows.length - max} más</span><span></span></li>` : ''}</ul>`;
+  const goalPlanHTML = (g) => { const need = goalNeed(g), base = g.amount - need; return calendarHTML(need, payDate(g), (n) => `Tendrías ${eur(base + n)} de ${eur(g.amount)}`, g.id); };
+  /** Todo lo que falta para acabar el plan en 0 €, paso a paso. */
+  const zeroPlanHTML = () => { const r = planResult(), need = shortfall(r.balance); return calendarHTML(need, r.endISO, (n) => (n < need ? `Te faltarían ${eur(need - n)}` : 'Te quedas en 0 €')); };
+  function zeroPlanSheet() {
+    const r = planResult(), need = shortfall(r.balance), byGoal = goalNeeds(), rest = round2(need - sumBy(Object.values(byGoal), (n) => n));
+    if (!r.valid || !need) return;
+    const lines = [...state.goals.filter((g) => byGoal[g.id] > 0).map((g) => [g.title, byGoal[g.id]]), ...(rest > 0 ? [['Tus gastos', rest]] : [])];
+    openSheet({
+      title: 'Plan para llegar a 0 €',
+      body: `<div class="preview"><p class="pv-title">Te faltan ${eur(need)} para el ${fmtDate(r.endISO, false)}</p>${paceHTML(need, r.endISO)}
+          ${r.income > 0 ? `<p class="pace-note">Es dinero de más, aparte de los ${eur(r.income)} que ya esperas.</p>` : ''}</div>
+        ${lines.length ? `<h4 class="gd-title">Para qué es</h4><ul class="lines">${lines.map(([l, n]) => `<li><span>${esc(l)}</span><span>${eur(n)}</span></li>`).join('')}</ul>` : ''}
+        <h4 class="gd-title">Calendario</h4><div id="gd-plan">${zeroPlanHTML()}</div>`
+    });
   }
   function goalDetail(g) {
-    const saved = goalSaved(g), left = goalLeft(g);
-    const week = left > 0 ? goalSteps(left, goalDate(g), 'week')[0].amount : 0, max = Math.max(5, Math.ceil(left));
+    const saved = goalSaved(g), left = goalLeft(g), need = goalNeed(g);
+    const week = need > 0 ? goalSteps(need, payDate(g), 'week')[0].amount : 0, max = Math.max(5, Math.ceil(need));
     const history = [...g.contribs].reverse();
     return `<div class="gd-head"><span class="item-ico lav">${goalIcon(g)}</span>
         <div><b>${eur(saved)}</b><small>aportados de ${eur(g.amount)}</small></div>
         <button class="btn btn-ghost btn-sm" data-action="edit-goal" data-id="${esc(g.id)}">${I.edit}Editar</button></div>
-      ${goalBar(g, 'big')}
-      ${left > 0 ? `<div class="preview">
-        <p class="pv-title">Faltan ${eur(left)} · ${goalWhen(g)}</p>
-        ${paceHTML([{ left, date: goalDate(g) }])}
-        <label class="what-if"><span>Si aporto <b id="wi-val"></b> a la semana</span><input type="range" class="range" min="1" max="${max}" step="1" value="${clamp(Math.ceil(week), 1, max)}" data-whatif="${esc(g.id)}" aria-label="Aportación semanal"></label>
+      ${goalBar(g, need, 'big')}
+      <div class="legend"><span><i class="saved"></i>Aportado<b>${eurShort(saved)}</b></span><span><i class="plan"></i>Lo cubre tu dinero<b>${eurShort(left - need)}</b></span><span><i></i>Falta ganar<b>${eurShort(need)}</b></span></div>
+      ${need > 0 ? `<div class="preview">
+        <p class="pv-title">Para no quedarte por debajo de 0 €, gana</p>
+        ${paceHTML(need, payDate(g))}
+        <label class="what-if"><span>Si gano <b id="wi-val"></b> a la semana</span><input type="range" class="range" min="1" max="${max}" step="1" value="${clamp(Math.ceil(week), 1, max)}" data-whatif="${esc(g.id)}" aria-label="Lo que ganas a la semana"></label>
         <p class="pace-note" id="wi-out"></p>
-      </div>
-      <button class="btn btn-green btn-block" data-action="contribute" data-id="${esc(g.id)}">${I.plus}Aportar dinero</button>` : '<div class="preview"><div class="pv-head pos">¡Cubierta!</div><p class="pace-note">Ya tienes apartado todo el dinero.</p></div>'}
+      </div>` : `<div class="preview"><div class="pv-head pos">${left > 0 ? 'Te llega con tu dinero' : '¡Cubierta!'}</div><p class="pace-note">${left > 0 ? 'No necesitas ganar nada más. Puedes ir apartándolo para no gastarlo.' : 'Ya tienes apartado todo el dinero.'}</p></div>`}
+      ${left > 0 ? `<button class="btn btn-green btn-block" data-action="contribute" data-id="${esc(g.id)}">${I.plus}Aportar dinero</button>` : ''}
       <div class="row-btns ${saved > 0 ? '' : 'one'}">
         <button class="btn ${left > 0 ? 'btn-ghost' : 'btn-green'} btn-sm" data-action="goal-done" data-id="${esc(g.id)}">${I.check}${doneLabel(g)}</button>
         ${saved > 0 ? `<button class="btn btn-ghost btn-sm" data-action="withdraw" data-id="${esc(g.id)}">${I.minus}Sacar dinero</button>` : ''}
       </div>
-      ${left > 0 ? `<h4 class="gd-title">Calendario</h4><div id="gd-plan">${goalPlanHTML(g)}</div>` : ''}
+      ${need > 0 ? `<h4 class="gd-title">Calendario</h4><div id="gd-plan">${goalPlanHTML(g)}</div>` : ''}
       ${history.length ? `<h4 class="gd-title">Lo que has aportado</h4><ul class="lines">${history.map((c) => `<li><span>${esc(c.label)}<small>${fmtDate(c.date, false)}</small></span><span class="${c.amount > 0 ? 'pos' : 'neg'}">${eurSigned(c.amount)}</span></li>`).join('')}</ul>` : ''}
       <div class="opt-row"><span>Restar de lo que me queda</span>${switchEl(`data-action="goal-toggle" data-id="${esc(g.id)}" aria-label="Restar ${esc(g.title)}"`, g.active)}</div>`;
   }
@@ -1301,8 +1329,8 @@
   function whatIf(r) {
     const g = findById('goals', r.dataset.whatif);
     if (!g) return;
-    const week = parseFloat(r.value), done = isoAddDays(todayISO(), Math.ceil(goalLeft(g) / week - 1e-9) * 7);
-    const diff = dayNum(goalDate(g)) - dayNum(done), d = times(Math.abs(diff), 'día');
+    const week = parseFloat(r.value), done = isoAddDays(todayISO(), Math.ceil(goalNeed(g) / week - 1e-9) * 7);
+    const diff = dayNum(payDate(g)) - dayNum(done), d = times(Math.abs(diff), 'día');
     document.getElementById('wi-val').textContent = eurShort(week);
     const out = document.getElementById('wi-out');
     // la última semana puede pasarse un poco de la fecha sin llegar tarde
@@ -1313,7 +1341,7 @@
   function contributeSheet(id) {
     const g = findById('goals', id);
     if (!g || goalLeft(g) <= 0) return;
-    const left = goalLeft(g), next = goalSteps(left, goalDate(g), ui.goalStep)[0].amount, free = Math.max(0, available());
+    const left = goalLeft(g), need = goalNeed(g), next = need > 0 ? goalSteps(need, payDate(g), ui.goalStep)[0].amount : 0, free = Math.max(0, available());
     const due = [...state.pendingIncome.map((x) => ({ ...x, coll: 'pendingIncome' })), ...state.uncertainIncome.map((x) => ({ ...x, coll: 'uncertainIncome' }))];
     openSheet({
       title: `Aportar a ${g.title}`,
@@ -1321,7 +1349,7 @@
         ${segRadio('source', [['new', 'Dinero nuevo'], ['have', 'De mi saldo'], ...(due.length ? [['due', 'Un cobro']] : [])], 'new', 'sm')}
         <p class="hint" id="c-hint"></p>
         <div id="c-amount-box"><div class="big-amount pos"><input name="amount" type="text" inputmode="decimal" placeholder="0" aria-label="Importe" data-autofocus></div>
-          <div class="quick"><button type="button" data-set="${next}">Lo que toca · ${eur(next)}</button>${[5, 10].map((n) => `<button type="button" data-plus="${n}">+${n} €</button>`).join('')}<button type="button" data-set="${left}">Todo</button></div></div>
+          <div class="quick">${next > 0 ? `<button type="button" data-set="${next}">Lo que toca · ${eur(next)}</button>` : ''}${[5, 10].map((n) => `<button type="button" data-plus="${n}">+${n} €</button>`).join('')}<button type="button" data-set="${left}">Todo</button></div></div>
         <div class="choices col" id="c-due">${due.map((x, i) => `<label><input type="radio" name="due" value="${x.coll}:${esc(x.id)}" data-amount="${x.amount}" ${i ? '' : 'checked'}><span>${esc(x.title)}${x.coll === 'uncertainIncome' ? '<small>en duda</small>' : ''}</span><b>${eurShort(x.amount)}</b></label>`).join('')}</div>
         <div class="form" id="c-new"><label class="field"><span>De dónde sale (opcional)</span><input class="input" name="title" maxlength="80" placeholder="Ej. Vender ropa"></label>
           <div class="field"><span>Entra en</span>${segRadio('account', [['cash', 'Efectivo'], ['card', 'Tarjeta']], 'cash', 'sm')}</div></div>
@@ -1390,9 +1418,11 @@
   function goalPreview(amount, date, g) {
     const r = planResult(), before = round2(r.balance + (g && g.active ? g.amount : 0));
     if (!(amount > 0)) return '<p class="pace-note">Pon el precio para ver tu plan.</p>';
-    const left = round2(amount - (g ? goalSaved({ ...g, amount }) : 0)), after = round2(before - amount);
-    return `${left > 0 ? `<p class="pv-title">Tendrías que aportar</p>${paceHTML([{ left, date }])}` : '<div class="pv-head pos">Ya la tienes cubierta</div>'}
-      ${r.valid ? `<p class="pace-note">El ${fmtDate(r.endISO, false)} te quedarían <b class="${after < 0 ? 'neg' : 'pos'}">${plain(after)}</b> (${plain(before)} − ${eur(amount)})</p>` : ''}`;
+    const after = round2(before - amount), cut = fmtDate(r.endISO, false);
+    const me = { id: g?.id || 'nueva', active: true, amount, date, contribs: g?.contribs || [] };
+    const need = goalNeeds([...state.goals.filter((x) => x.id !== me.id), me], after)[me.id];
+    return `${need > 0 ? `<p class="pv-title">Para quedarte en 0 €, gana de más</p>${paceHTML(need, payDate(me))}` : after >= 0 ? '<div class="pv-head pos">Te llega con tu dinero</div>' : ''}
+      ${r.valid ? `<p class="pace-note">El ${cut} te quedarían <b class="${after < 0 ? 'neg' : 'pos'}">${plain(after)}</b> (${plain(before)} − ${eur(amount)})</p>` : ''}`;
   }
 
   function goalSheet(id = null) {
@@ -1636,7 +1666,8 @@
       case 'edit-goal': goalSheet(id || null); break;
       case 'goal-toggle': { const g = findById('goals', id); if (g) { g.active = !g.active; save(); render(); } break; }
       case 'open-goal': openGoal(id); break;
-      case 'goal-step': { ui.goalStep = el.dataset.v; const g = findById('goals', id); if (g) document.getElementById('gd-plan').innerHTML = goalPlanHTML(g); render(); break; }
+      case 'zero-plan': zeroPlanSheet(); break;
+      case 'goal-step': { ui.goalStep = el.dataset.v; const g = id && findById('goals', id); document.getElementById('gd-plan').innerHTML = g ? goalPlanHTML(g) : zeroPlanHTML(); render(); break; }
       case 'contribute': contributeSheet(id); break;
       case 'withdraw': withdrawSheet(id); break;
       case 'edit-tx': txSheet(id); break;

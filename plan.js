@@ -10,7 +10,7 @@
   'use strict';
 
   const r2 = (n) => Math.round((n + Number.EPSILON) * 100) / 100 || 0;
-  /** Redondea hacia arriba al céntimo: con el ritmo mostrado siempre se llega. */
+  /** Redondea hacia arriba al céntimo: con la cuota mostrada siempre se llega. */
   const ceilCents = (n) => Math.ceil(n * 100 - 1e-6) / 100;
 
   /** Recorre los movimientos por orden de día. En un mismo día, primero lo que entra.
@@ -41,9 +41,6 @@
     };
   }
 
-  /** Cuánto hay que ganar al día para reunir una cantidad. */
-  const perDay = (amount, days) => ceilCents(amount / Math.max(1, days));
-
   /** Reparte una cantidad en cuotas iguales, una por día de la lista. La última ajusta los céntimos,
    *  así la suma es siempre exacta. */
   function instalments(amount, days) {
@@ -53,5 +50,5 @@
     return out;
   }
 
-  return { analyze, perDay, instalments };
+  return { analyze, instalments };
 });

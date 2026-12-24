@@ -483,11 +483,19 @@ input[type="date"].input { color-scheme: light; min-width: 0; }
 .what-if > span { display: block; text-align: center; margin-bottom: 4px; }
 .what-if b { color: var(--ink); font-weight: 800; }
 .goal { background: var(--card); border: 1px solid var(--edge); box-shadow: var(--shadow); }
-.goal-price em { color: var(--muted); } .goal-price em.pos { color: var(--green); }
+.goal-price em { color: var(--muted); } .goal-price em.pos { color: var(--green); } .goal-price em.neg { color: var(--red); }
 .goal-foot b { display: block; font-size: 14.5px; }
-.goal-plan { margin-bottom: 12px; }
-.goal-plan .pace { margin-top: 0; }
 .pace-note b { color: var(--ink); } .pace-note b.pos { color: var(--green); } .pace-note b.neg { color: var(--red); }
 .gd-title { margin: 22px 2px 8px; font-size: 14.5px; font-weight: 800; }
 .gd-steps { max-height: 264px; overflow-y: auto; margin-top: 8px; }
 .gd-head + .bar { margin-bottom: 14px; }
+.legend { display: grid; grid-template-columns: repeat(3, auto); justify-content: space-between; gap: 8px; margin: 0 2px 16px; }
+.legend span { position: relative; padding-left: 15px; font-size: 12.5px; font-weight: 600; color: var(--muted); }
+.legend i { position: absolute; left: 0; top: 5px; width: 10px; height: 10px; border-radius: 3px; background: #BFD1EC; }
+.legend b { display: block; font-size: 15px; font-weight: 800; color: var(--ink); }
+.to-zero { margin-top: 16px; }
+.to-zero .pv-title { margin: 0; font-size: 13.5px; font-weight: 700; color: var(--ink-2); }
+.to-zero .pace { margin-top: 8px; }
+.hero-links { display: flex; justify-content: center; gap: 22px; }
+.plan-hero .hero-links .link { margin: 6px 0 0; }
+.home-plan small { overflow-wrap: anywhere; }
